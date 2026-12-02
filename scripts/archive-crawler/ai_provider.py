@@ -19,8 +19,12 @@ LUNA_URL = 'https://api.openai.com/v1'
 CHAT_APIS = ('chat', 'chat_completion_tokens')
 PROFILE_FILE = '/run/secrets/ai_provider.json'
 SECRET_NAME = 'eqarchives-curation-provider'
-FIELDS = frozenset(('endpoint', 'model', 'api', 'format', 'context_tokens', 'output_tokens', 'input_price', 'output_price',
-                    'requests_per_minute', 'tokens_per_minute'))
+BASE_FIELDS = frozenset(('endpoint', 'model', 'api', 'format', 'context_tokens', 'output_tokens', 'input_price', 'output_price',
+                         'requests_per_minute', 'tokens_per_minute'))
+FIELDS = BASE_FIELDS | {'reasoning_effort'}
+REQUIRED_FIELDS = BASE_FIELDS | {'revision', 'api_key'}
+PROFILE_FIELDS = FIELDS | {'revision', 'api_key'}
+REASONING_EFFORTS = ('', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,7 @@ class Provider:
     output_price: float = .50
     requests_per_minute: int = MINUTE_REQUEST_TARGET
     tokens_per_minute: int = MINUTE_TOKEN_TARGET
+    reasoning_effort: str = ''
     revision: int = 0
     api_key: str = field(default='', repr=False)
 
@@ -46,7 +51,8 @@ class Provider:
     def cache_identity(self):
         if self.luna:
             return ''  # Retain the byte-identical Luna cache namespace.
-        return digest((self.endpoint, self.model, self.api, self.format))
+        identity = (self.endpoint, self.model, self.api, self.format)
+        return digest((*identity, self.reasoning_effort) if self.reasoning_effort else identity)
 
     def public(self):
         return {**{name: getattr(self, name) for name in FIELDS}, 'revision': self.revision,
@@ -108,7 +114,7 @@ def provider_from_payload(previous, data):
         raise CrawlError('Provider settings changed. Reload them before saving')
     if set(data) == {'revision', 'reset'} and data['reset'] is True:
         return replace(DEFAULT_PROVIDER, revision=previous.revision + 1)
-    if set(data) != FIELDS | {'revision', 'api_key'}:
+    if not REQUIRED_FIELDS <= data.keys() <= PROFILE_FIELDS:
         raise CrawlError('Provider settings are incomplete')
     endpoint = normalize_endpoint(data['endpoint'])
     model, api, response_format = (data[name] for name in ('model', 'api', 'format'))
@@ -116,6 +122,9 @@ def provider_from_payload(previous, data):
         raise CrawlError('Enter a valid provider model name')
     if api not in ('responses', *CHAT_APIS, 'gemini') or response_format not in ('schema', 'json', 'prompt'):
         raise CrawlError('Choose an API and an output format')
+    effort = data.get('reasoning_effort', '')
+    if effort not in REASONING_EFFORTS or (effort and api not in CHAT_APIS):
+        raise CrawlError('Choose a supported reasoning effort for your Chat Completions provider')
     context, output = data['context_tokens'], data['output_tokens']
     if (type(context) is not int or not 8192 <= context <= 2_000_000
             or type(output) is not int or not 2048 <= output <= 65536 or output >= context):
@@ -132,7 +141,7 @@ def provider_from_payload(previous, data):
         raise CrawlError('Enter a single API key without spaces or control characters')
     candidate = Provider(endpoint=endpoint, model=model, api=api, format=response_format, context_tokens=context,
                          output_tokens=output, input_price=prices[0], output_price=prices[1], requests_per_minute=rpm,
-                         tokens_per_minute=tpm, revision=previous.revision + 1, api_key=key)
+                         tokens_per_minute=tpm, reasoning_effort=effort, revision=previous.revision + 1, api_key=key)
     origin = address(endpoint)[2]
     if not key and origin == address(previous.endpoint)[2]:
         candidate = replace(candidate, api_key=previous.api_key)
@@ -144,14 +153,20 @@ def provider_from_payload(previous, data):
 
 
 def encode_profile(provider):
-    return json.dumps(asdict(provider), separators=(',', ':'))
+    record = asdict(provider)
+    if not provider.reasoning_effort:
+        record.pop('reasoning_effort')
+    return json.dumps(record, separators=(',', ':'))
 
 
 def decode_profile(text):
     try:
         record = json.loads(text)
-        if (not isinstance(record, dict) or set(record) != FIELDS | {'revision', 'api_key'}
+        if (not isinstance(record, dict) or not REQUIRED_FIELDS <= record.keys() <= PROFILE_FIELDS
                 or type(record['revision']) is not int or record['revision'] < 1):
+            raise ValueError()
+        effort = record.get('reasoning_effort', '')
+        if effort not in REASONING_EFFORTS or (effort and record['api'] not in CHAT_APIS):
             raise ValueError()
         return Provider(**record)
     except (TypeError, ValueError):
