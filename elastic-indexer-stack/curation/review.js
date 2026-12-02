@@ -1301,12 +1301,17 @@ $('automation-form').addEventListener('submit',event=>{
 $('home').addEventListener('click',event=>{event.preventDefault();openStage('candidates');});
 for (const item of document.querySelectorAll('[data-view]')) item.addEventListener('click',()=>openStage(item.dataset.view));
 $('tools-open').addEventListener('click',()=>$('tools').showModal());$('tools-close').addEventListener('click',()=>$('tools').close());
-const providerFields={endpoint:'provider-endpoint',model:'provider-model',api:'provider-api',format:'provider-format',
+const providerFields={endpoint:'provider-endpoint',model:'provider-model',api:'provider-api',format:'provider-format',reasoning_effort:'provider-effort',
   context_tokens:'provider-context',output_tokens:'provider-output',input_price:'provider-input-price',output_price:'provider-output-price',
   requests_per_minute:'provider-rpm',tokens_per_minute:'provider-tpm'};
 let providerProfile=null,providerLoading=false,providerRefresh;
 function providerMessage(profile) {
   return profile.applied_revision===profile.revision ? `${profile.model} · Settings active in curation.` : `${profile.model} saved. Waiting for the worker settings to refresh…`;
+}
+function syncProviderEffort() {
+  const effort=$('provider-effort');
+  effort.disabled=!['chat','chat_completion_tokens'].includes($('provider-api').value);
+  if (effort.disabled) effort.value='';
 }
 async function loadProvider(payload) {
   if (providerLoading) return;
@@ -1315,7 +1320,8 @@ async function loadProvider(payload) {
   $('provider-status').textContent=payload === undefined ? 'Loading provider settings…' : 'Saving provider settings…';
   try {
     providerProfile=await request('/api/ai-provider',payload);
-    for (const [name,id] of Object.entries(providerFields)) $(id).value=providerProfile[name];
+    for (const [name,id] of Object.entries(providerFields)) $(id).value=providerProfile[name] ?? '';
+    syncProviderEffort();
     $('provider-key').value='';
     $('provider-key').placeholder=providerProfile.key_configured ? 'Leave blank to keep the saved key for this origin' : 'Enter a key for a new provider';
     $('provider-status').textContent=providerMessage(providerProfile);
@@ -1340,6 +1346,7 @@ async function loadProvider(payload) {
 }
 $('provider-settings').addEventListener('toggle',()=>{if ($('provider-settings').open) loadProvider();});
 $('provider-reload').addEventListener('click',()=>loadProvider());
+$('provider-api').addEventListener('change',syncProviderEffort);
 for (const id of ['provider-endpoint','provider-model','provider-api']) $(id).addEventListener('change',()=>{
   if (!providerProfile?.builtin_pricing) return;
   const endpoint=$('provider-endpoint').value.trim().replace(/\/+$/,'');

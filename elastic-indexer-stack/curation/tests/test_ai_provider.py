@@ -115,6 +115,32 @@ def test_connection_pins_resolved_addresses_and_rejects_private_answers(monkeypa
     connect.assert_called_with(('192.168.1.15', 8000), 3, None)
 
 
+def test_chat_reasoning_override_round_trips_and_separates_cached_requests(monkeypatch):
+    monkeypatch.setattr(socket, 'getaddrinfo', lambda *a, **k: dns('8.8.8.8'))
+    default = ai_provider.DEFAULT_PROVIDER
+    settings = form(default, endpoint='https://provider.example/v1', model='demo',
+                    api='chat', api_key='fixture-key')
+    settings.pop('reasoning_effort')
+    legacy = ai_provider.provider_from_payload(default, settings)
+    encoded = ai_provider.encode_profile(legacy)
+    assert 'reasoning_effort' not in json.loads(encoded)
+    assert ai_provider.decode_profile(encoded) == legacy
+    fast = ai_provider.provider_from_payload(legacy, form(legacy, reasoning_effort='none'))
+    assert ai_provider.decode_profile(ai_provider.encode_profile(fast)) == fast
+    assert fast.public()['reasoning_effort'] == 'none'
+    assert fast.cache_identity != legacy.cache_identity
+    payload = {'instructions': 'Extract evidence', 'input': 'Captured source',
+               'max_output_tokens': 2048, 'reasoning': {'effort': 'high'},
+               'text': {'format': {'name': 'archive', 'strict': True, 'schema': {'type': 'object'}}}}
+    wire = grading.provider_payload(fast, payload)
+    assert wire['reasoning_effort'] == 'none'
+    assert wire['response_format']['type'] == 'json_schema'
+    assert 'reasoning_effort' not in grading.provider_payload(legacy, payload)
+    for changes in ({'api': 'gemini'}, {'api': 'responses'}, {'reasoning_effort': 'unsupported'}):
+        with pytest.raises(CrawlError, match='reasoning effort'):
+            ai_provider.provider_from_payload(fast, form(fast, **changes))
+
+
 @pytest.mark.parametrize(('api', 'mode', 'suffix'), [('chat', 'prompt', '/v1/chat/completions'),
     ('chat_completion_tokens', 'schema', '/v1/chat/completions'), ('chat', 'json', '/v1/chat/completions'),
     ('responses', 'schema', '/v1/responses'), ('gemini', 'prompt', '/v1/models/models-example:generateContent')])

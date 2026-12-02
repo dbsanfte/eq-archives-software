@@ -104,6 +104,7 @@
           <label for="provider-key">API key</label><input id="provider-key" type="password" maxlength="2048" autocomplete="new-password" />
           <label for="provider-api">API protocol</label><select id="provider-api"><option value="responses">Responses</option><option value="chat">Chat Completions</option><option value="chat_completion_tokens">Chat Completions (max_completion_tokens)</option><option value="gemini">Gemini GenerateContent</option></select>
           <label for="provider-format">Output format</label><select id="provider-format"><option value="schema">JSON Schema</option><option value="json">JSON object</option><option value="prompt">JSON in the prompt</option></select>
+          <label for="provider-effort">Chat reasoning effort</label><select id="provider-effort"><option value="">Provider default</option><option value="none">Off</option><option value="minimal">Minimal</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Maximum</option></select>
           <details id="provider-limits"><summary>Limits and pricing</summary><div class="provider-numbers">
             <label for="provider-context">Context tokens</label><input id="provider-context" type="number" min="8192" max="2000000" step="1" required />
             <label for="provider-output">Maximum output tokens</label><input id="provider-output" type="number" min="2048" max="65536" step="1" required />

@@ -128,6 +128,8 @@ def provider_payload(provider, payload):
                                                      {'role': 'user', 'content': payload['input']}])
     limit = 'max_completion_tokens' if provider.api == 'chat_completion_tokens' else 'max_tokens'
     request = {'model': provider.model, 'messages': messages, limit: payload['max_output_tokens']}
+    if provider.reasoning_effort:
+        request['reasoning_effort'] = provider.reasoning_effort
     if provider.format == 'schema':
         request['response_format'] = {'type': 'json_schema', 'json_schema': {
             key: spec[key] for key in ('name', 'schema', 'strict')}}

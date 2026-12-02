@@ -1093,6 +1093,10 @@ settle from their reported token usage and configured rates. An unavailable
 usage receipt keeps its reservation. The shared daily and monthly caps still
 apply.
 
+Chat Completions profiles can override the provider's reasoning effort. Choose
+an effort supported by that endpoint, or leave **Provider default** to omit the
+parameter. Changing the effort gives new requests their own cache identity.
+
 For a hosted Gemma trial, Google documents `gemma-4-26b-a4b-it` and
 `gemma-4-31b-it` on the native Gemini API. Set the base URL to
 `https://generativelanguage.googleapis.com/v1beta`, choose **Gemini GenerateContent**
