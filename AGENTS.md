@@ -863,9 +863,12 @@ Cache paid responses before validation, including rejected evidence, to prevent
 repeated charges on retries. Date evidence may vary only in whitespace; retain
 the matched verbatim source excerpt. Omit unsupported/invalid optional date claims
 and their evidence, clearing an unsupported guessed date to null; never substitute
-a capture timestamp. Keep source text, summary and tags intact, and persist a
+a capture timestamp. Date repair keeps source text, summary and tags intact. Persist a
 versioned private validation receipt with omission counts/reasons. Strict wire
 shapes, non-date metadata, refusals and resource bounds still require validation.
+Summary validation may shorten an overrun of at most 16 characters at a sentence
+boundary that retains at least three quarters of the applicable cap. Preserve
+the original response and cache identity, and continue to validate other fields.
 Prefer an already-paid response with more supported dates within the same bounded
 correction chain, retaining its signature without another API call.
 Invalid or incomplete received enrichment responses can use at most two separately
