@@ -33,6 +33,42 @@ def summary_result(length, role, *, maintenance=False):
     return {k: value[k] for k in MAINTENANCE_SCHEMA['required']} if maintenance else value
 
 
+@pytest.mark.parametrize(('role', 'length'), [('navigation', 501), ('discussion', 507)])
+def test_cached_small_summary_overflow_reuses_complete_sentences(candidate, tmp_path, role, length):
+    _, row = candidate
+    capture = {**row['captures'][0], 'archive_path': 'websites/guild.example/20000101000000/index.html'}
+    complete = ' '.join([SOURCE] * 6)
+    tail = (' The archive includes several more entries about the guild roster and raid calendar' * 2)
+    overlong = complete + tail[:length - len(complete) - 1] + '.'
+    assert len(overlong) == length
+    wire = response({**summary_result(length, role), 'llm_summary': overlong})
+    factory = Mock(side_effect=AssertionError('A cached response should recover without inference'))
+    grounding = search_enrichment.evidence_parts(SOURCE)
+    with closing(Enricher(tmp_path/'enrichment', 'unused', client_factory=factory)) as client:
+        signature = client.signature(client.payload(capture, SOURCE, grounding=grounding), capture)
+        client.store.set('enrichment:' + signature, {'response': wire})
+        result = client.enrich(capture, SOURCE, SOURCE)
+        assert result['llm_summary'] == complete
+        assert result['llm_enrichment_signature'] == signature
+        assert result['llm_guessed_date'] == '2000-01-02'
+        assert client.store.get('enrichment:' + signature)['response'] == wire
+        factory.assert_not_called()
+
+
+def test_summary_recovery_remains_bounded_and_other_metadata_is_strict():
+    complete = ' '.join([SOURCE] * 6)
+    tail = (' Last paragraph lists several raids and dates in the archive' * 10)
+    def value(length, **changes):
+        overlong = complete + tail[:length - len(complete) - 1] + '.'
+        return response({**summary_result(length, 'navigation', maintenance=True),
+                         'llm_summary': overlong, **changes})
+    assert response_metadata(value(516), MAINTENANCE_SCHEMA)['llm_summary'] == complete
+    for invalid in (value(517), value(501, llm_tags=['raid', 'raid']),
+                    value(501, llm_summary='Short sentence. ' + 'x'*485)):
+        with pytest.raises(EnrichmentError, match='schema/source validation'):
+            response_metadata(invalid, MAINTENANCE_SCHEMA)
+
+
 @pytest.mark.parametrize('maintenance', [False, True])
 def test_adaptive_summary_repairs_a_1201_character_answer_and_accepts_1200(candidate, tmp_path, maintenance):
     _, row = candidate
@@ -55,6 +91,9 @@ def test_adaptive_summary_repairs_a_1201_character_answer_and_accepts_1200(candi
         assert luna.request.call_count == 2
         for call in luna.request.call_args_list:
             assert 'up to 1200 characters' in call.args[0]['instructions']
+        correction = luna.request.call_args.args[0]['instructions']
+        assert 'llm_summary field exceeds its 1200-character limit' in correction
+        assert 'at most 960 characters' in correction
         assert 'rejected_response' in json.loads(luna.request.call_args.args[0]['input'])
     finally:
         client.close()
@@ -421,7 +460,8 @@ def test_table_evidence_recovers_with_verbatim_cells_and_reuses_corrected_respon
             assert evidence['date_evidence']==[{'date':'1999-10-13','excerpt':'10/13/99 2:54:01 am'}]
             repair=json.loads(calls[1]['input'])
             assert repair['complete_source_markdown']==TABLE_SOURCE and repair['rejected_response']==bad
-            assert 'invalid metadata' in calls[1]['instructions']
+            assert 'llm_summary field exceeds its 500-character limit' in calls[1]['instructions']
+            assert 'at most 400 characters' in calls[1]['instructions']
             assert 'never combine' in calls[0]['instructions']
         finally:client.close()
 

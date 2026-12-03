@@ -696,10 +696,14 @@ model input (including prompt and schema) and require it to fit within Luna's
 to reserve spend at the long-context rate. Sources that exceed either bound or
 cannot be counted stay pending with their original text intact.
 Date prompts require one contiguous excerpt: a table's date cell must not be
-joined to its column heading. A received response that fails field, completeness
+joined to its column heading. A summary up to 16 characters over its applicable
+limit can be shortened at a sentence boundary if at least three quarters of
+the limit remains. Retries can recover such summaries from the original cached
+response. A received response that fails field, completeness
 or source validation gets at most two correction requests with the complete
-source and specific validation failure. Corrections pass the same strict
-validator; an unsupported quote is never accepted by relaxing the check.
+source and specific validation failure. Overlong summaries that require a
+correction get a shorter target with room below the enforced limit. Corrections
+pass the same strict validator. Evidence validation still requires a source excerpt.
 An explicit model refusal remains pending without correction requests.
 Enrichment requests and corrections allow 32,768 output tokens, including
 reasoning; discovery grading retains its separate limit. Reservations include
