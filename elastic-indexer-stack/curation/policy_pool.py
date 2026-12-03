@@ -8,6 +8,10 @@ from indexer.source_files import Sources, SourceError
 from policy_preparation import prepare
 
 
+MAX_POLICY_PREPARATION_WORKERS = 4
+MAX_ENRICHMENT_PREPARATION_WORKERS = 8
+
+
 class WorkerLost(Exception):
     pass
 
@@ -83,7 +87,8 @@ class Pending:
 
 class PreparationPool:
     def __init__(self,roots,publication,workers=2,*,tasks=128,timeout=120,enrichment=False):
-        if (type(workers) is not int or not 1<=workers<=4 or type(tasks) is not int or not 1<=tasks<=256
+        maximum = MAX_ENRICHMENT_PREPARATION_WORKERS if enrichment else MAX_POLICY_PREPARATION_WORKERS
+        if (type(workers) is not int or not 1<=workers<=maximum or type(tasks) is not int or not 1<=tasks<=256
                 or type(timeout) not in (int,float) or not 0<timeout<=300):
             raise ValueError('Invalid preparation pool bounds')
         self.roots,self.publication=tuple(map(str,roots)),str(publication) if publication is not None else None

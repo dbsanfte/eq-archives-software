@@ -1375,6 +1375,8 @@ batched summary embeddings and eight concurrent paid requests by default.
 The record allowance is 1,200 through 32 workers and scales up to 7,200.
 Constrain the operator-owned `eqarchives-enrichment-tuning` ConfigMap's
 `luna_workers` override to 1–192 and apply it only to new historical Jobs.
+The same ConfigMap accepts `preparation_workers` from 1–8 or `auto`, which
+reserves one available logical CPU for coordination. The default is two.
 Ramp the paid traffic in measured steps while checking Luna latency and quota
 headroom, coordinator throughput, and host resources. Keep the 80% pacing
 targets of 8,000 requests/minute and 8 million tokens/minute. Daily token
@@ -1384,6 +1386,9 @@ requests. Honor the
 stricter provider request, token and project-token headers and `Retry-After`.
 Apply cooldown before taking a new reservation. Retain the money reserved on
 ambiguous responses and permit cooldown continuations with their saved work.
+Local minute-limit waits in historical Jobs keep prepared records in the same
+slice and free their ledger locks. Preserve the slice deadline and foreground
+yield, distinguish provider cooldowns, and resume from any saved response.
 Serialize each historical Job's short cache and spend transactions while its
 Luna requests continue concurrently outside SQLite transactions.
 On a scope-budget denial during concurrent grading, keep the exact IDs queued
@@ -1397,8 +1402,9 @@ that slice. These rows use no further examination allowance. Filtered refills
 enqueue durably and leave the unfiltered cursor available for a fresh budget
 decision. Keep the filter private, bounded and literal.
 Share a verified TLS context within each historical Job and keep each grader's
-connection independent. Dedicated enrichment Jobs can burst to four CPUs with
-the existing low CPU request. Body maintenance keeps its two-CPU limit.
+connection independent. Dedicated enrichment Jobs can burst to EQVM's eight CPUs
+at reduced Linux scheduling priority with the existing low CPU request. Body
+maintenance keeps its two-CPU limit.
 The LAN AI provider editor updates only the named operator-owned Secret. Preserve
 its revision across deploys and mount it only for the portal and paid workers.
 Read each projected profile at the record boundary. Keep in-flight spend bound

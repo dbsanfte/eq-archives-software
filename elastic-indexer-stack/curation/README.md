@@ -1137,10 +1137,12 @@ Each collection keeps up to 384 pending IDs. A refill fetches ordered IDs
 without a total hit count and requires a complete shard response before
 advancing its cursor. Ready reads fetch just enough IDs for the free slots
 while preserving rotation across collections.
-Operators can set `luna_workers` to 1–192 in the optional
-`eqarchives-enrichment-tuning` ConfigMap in `eqarchives-es`. New slices read it
-at startup, so changing it leaves running Jobs intact.
-Each dedicated Job can use up to four CPUs. Graders share the verified TLS
+Operators can set `luna_workers` to 1–192 and `preparation_workers` to 1–8
+in the optional `eqarchives-enrichment-tuning` ConfigMap in `eqarchives-es`.
+Preparation defaults to two processes. `auto` uses the available logical CPUs
+with one reserved for coordination, within the same bounds. New slices read
+these settings at startup. Each dedicated Job can use all eight EQVM CPUs and
+runs at reduced Linux scheduling priority. Graders share the verified TLS
 context for that Job and maintain independent connections.
 Ramp traffic in measured steps and watch Luna latency, request rate, token usage
 and node health. The shared ledger paces admission at 8,000 requests/minute
@@ -1151,6 +1153,9 @@ applies to asynchronous workloads. [Luna model limits](https://developers.openai
 All paid lanes share a cooldown when provider request, token or project
 token headers report 20% remaining or less, or when Luna asks clients to retry
 later. Cached responses and verified progress stay available across cooldowns.
+At the local rolling minute limit, historical workers wait within their current
+slice with their prepared records. They still release work for a foreground yield
+or the slice deadline. The execution receipt counts these local waits.
 Already-current enrichment is skipped. If the same bounded evidence is still
 valid after a passage upgrade, only the enrichment checkpoint advances.
 Otherwise Luna regenerates summaries, content flavour, tags and source-backed

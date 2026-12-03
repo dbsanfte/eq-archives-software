@@ -235,8 +235,13 @@ def test_smaller_provider_shares_a_minute_limit_across_worker_instances(tmp_path
     ledger.activate_provider(replace(ai_provider.DEFAULT_PROVIDER, revision=1, requests_per_minute=2))
     first = ledger.reserve(0.10)
     second = peer.reserve(0.10)
-    with pytest.raises(LunaRatePause):
+    with pytest.raises(LunaRatePause) as local:
         peer.reserve(0.10)
+    assert local.value.local and ledger.snapshot()['luna_local_rate_wait']
+    ledger.observe_luna_capacity(datetime.now(timezone.utc), 15, {}, provider_revision=1)
+    with pytest.raises(LunaRatePause) as upstream:
+        peer.check_luna_capacity()
+    assert not upstream.value.local and not ledger.snapshot()['luna_local_rate_wait']
     ledger.activate_provider(replace(ai_provider.DEFAULT_PROVIDER, revision=2))
     assert peer.reserve(0.10)
     assert ledger.settle(first, .06) == .06 and peer.settle(second, .05) == .05
