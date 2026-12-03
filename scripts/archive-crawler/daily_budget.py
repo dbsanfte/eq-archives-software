@@ -148,10 +148,11 @@ class DailyBudgetPause(CrawlError):
 
 
 class LunaRatePause(DailyBudgetPause):
-    def __init__(self, until, *, status=None, provider_revision=0):
+    def __init__(self, until, *, status=None, provider_revision=0, local=False):
         self.amount, self.retry_at, self.period = 0, until.isoformat(), 'provider'
         self.status = status
         self.provider_revision = provider_revision
+        self.local = local
         CrawlError.__init__(self, 'Luna capacity is low; paid work will retry automatically after the cooldown')
 
 
@@ -324,7 +325,8 @@ class DailyBudget:
         # nano-dollars represent at most one token in the local accounting.
         tokens += (max(0, spent + pending - charge) + 99) // 100
         row = db.execute('SELECT retry_at FROM luna_capacity WHERE id=1').fetchone()
-        retry_at = row[0] if row and row[0] > when.isoformat() else ''
+        upstream_retry_at = row[0] if row and row[0] > when.isoformat() else ''
+        retry_at = upstream_retry_at
         floor = int(when.timestamp()) - 59
         requests, recent_tokens = db.execute('''SELECT COALESCE(SUM(requests),0),COALESCE(SUM(tokens),0)
             FROM luna_recent_usage WHERE second>=?''', (floor,)).fetchone()
@@ -339,15 +341,15 @@ class DailyBudget:
                 if pending_requests < max_requests and pending_tokens < max_tokens:
                     retry_at = max(retry_at, datetime.fromtimestamp(second + 60, timezone.utc).isoformat())
                     break
-        return retry_at, tokens, requests, recent_tokens
+        return retry_at, tokens, requests, recent_tokens, bool(retry_at and not upstream_retry_at)
 
     def check_luna_capacity(self):
         when = instant()
         with self.database() as db:
             db.execute('BEGIN')
-            retry_at, *_ = self.capacity(db, when, *self.totals(db, when.date().isoformat()))
+            retry_at, _, _, _, local = self.capacity(db, when, *self.totals(db, when.date().isoformat()))
         if retry_at:
-            raise LunaRatePause(datetime.fromisoformat(retry_at), provider_revision=self.provider_revision)
+            raise LunaRatePause(datetime.fromisoformat(retry_at), provider_revision=self.provider_revision, local=local)
 
     def activate_provider(self, provider):
         if provider.revision <= self.provider_revision:
@@ -400,11 +402,11 @@ class DailyBudget:
         spent,pending=DailyBudget.totals(db,day)
         daily=units(config['daily_usd'])-spent-pending
         monthly=units(config.get('monthly_usd',DEFAULT['monthly_usd']))-month[0]-month[1]
-        retry_at,tokens,requests,recent_tokens=DailyBudget.capacity(db,when,spent,pending)
+        retry_at,tokens,requests,recent_tokens,local=DailyBudget.capacity(db,when,spent,pending)
         day_reset=(when+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)
         period='monthly' if monthly<daily else 'daily'
         return {'estimated_usd':spent/SCALE,'unresolved_usd':pending/SCALE,
-                'luna_retry_at':retry_at,'luna_accounted_tokens_today':tokens,
+                'luna_retry_at':retry_at,'luna_local_rate_wait':local,'luna_accounted_tokens_today':tokens,
                 'luna_recent_requests':requests,'luna_recent_tokens':recent_tokens,
                 '_remaining_units':max(0,min(daily,monthly)),
                 'remaining_usd':max(0,min(daily,monthly))/SCALE,'budget_period':period,
@@ -460,7 +462,8 @@ class DailyBudget:
             if config['configured'] and reserved>limits['_remaining_units']:
                 raise DailyBudgetPause(amount, limits['resets_at'], limits['budget_period'])
             if limits['luna_retry_at']:
-                raise LunaRatePause(datetime.fromisoformat(limits['luna_retry_at']), provider_revision=self.provider_revision)
+                raise LunaRatePause(datetime.fromisoformat(limits['luna_retry_at']),
+                                    provider_revision=self.provider_revision, local=limits['luna_local_rate_wait'])
             if purpose in ('discovery','maintenance') and self._enrichment_pending(
                     db, when, owner=priority_owner.get() or '', maintenance=purpose=='maintenance'):
                 raise EnrichmentPriorityPause()

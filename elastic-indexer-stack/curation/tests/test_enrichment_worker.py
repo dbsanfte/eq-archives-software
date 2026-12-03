@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from ai_provider import DEFAULT_PROVIDER
 from common import CrawlError, Store, digest
 from daily_budget import DailyBudget, LunaRatePause, attempt_spending
 import enrichment_worker
@@ -587,6 +588,50 @@ def test_historical_cooldown_leaves_queue_unadmitted_and_resumes(tmp_path, monke
         assert first['next_at'] == (stamp + timedelta(seconds=15)).timestamp()
         stamp += timedelta(seconds=16)
         assert attempt()['updated'] == 4 and len(calls) == 4
+
+
+def test_local_rate_limit_keeps_the_prepared_records_in_the_same_job(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    service, sources = prepared_service(tmp_path)
+    account = budget(tmp_path)
+    account.activate_provider(replace(DEFAULT_PROVIDER, revision=1, requests_per_minute=1))
+    stamp = datetime.now(timezone.utc)
+    monkeypatch.setattr('daily_budget.instant', lambda: stamp)
+    calls, waits, preparations = [], [], []
+    prepare = enrichment_worker.prepare_refresh
+
+    def tracked_prepare(services, sources, identifier, url, check):
+        preparations.append(identifier)
+        return prepare(services, sources, identifier, url, check)
+
+    def advance(retry_at, check, stopped):
+        nonlocal stamp
+        check()
+        waits.append(retry_at)
+        stamp = datetime.fromtimestamp(retry_at, timezone.utc)
+
+    monkeypatch.setattr(enrichment_worker, 'wait_for_local_capacity', advance)
+    monkeypatch.setattr(enrichment_worker, 'prepare_refresh', tracked_prepare)
+    with closing(sources), closing(State(tmp_path / 'state', identity())) as state:
+        result = run(tmp_path, state, service, sources, 'fixture', account, maximum=4, workers=1,
+                     should_yield=lambda: False, enricher_factory=factory(calls))
+        assert result['terminal'] and result['phase'] == 'bounded' and result['updated'] == 4
+        assert result['execution']['luna_local_waits'] == len(waits) == 3
+        assert len(calls) == 4 and sorted(preparations) == sorted(service.hits)
+        assert not state.ready(cycle(enrichment_worker.COLLECTIONS), 4)
+        assert account.snapshot()['unresolved_usd'] == 0
+
+
+@pytest.mark.parametrize(('available', 'configured', 'expected'), [(8, 'auto', 7), (1, 'auto', 1),
+                                                                 (64, 'auto', 8), (8, '8', 8)])
+def test_historical_preparation_width_uses_local_cpu_with_a_bounded_pool(monkeypatch, available, configured, expected):
+    monkeypatch.setattr(enrichment_worker.os, 'process_cpu_count', lambda: available)
+    assert enrichment_worker.preparation_width(configured) == expected
+    with closing(PreparationPool((), None, workers=expected, enrichment=True)) as pool:
+        assert pool.workers == expected
+    with pytest.raises(ValueError, match='preparation workers'):
+        enrichment_worker.preparation_width('9')
 
 
 def test_known_luna_throttle_keeps_reservation_and_can_resume_same_request(tmp_path):

@@ -13,6 +13,7 @@ from daily_budget import DailyBudget
 from jobs import blockers, finished, import_job
 from policy_enrichment import APP as ENRICHMENT_APP, COUNTERS as ENRICHMENT_COUNTERS
 from policy_maintenance import APP, identity
+from policy_pool import MAX_ENRICHMENT_PREPARATION_WORKERS, MAX_POLICY_PREPARATION_WORKERS
 from indexer import gemma, passages
 from state import connect
 
@@ -54,15 +55,17 @@ def job_for(name,image,*,enrichment=False):
     container=pod['containers'][0]
     entrypoint='enrichment_worker.py' if dedicated else 'policy_maintenance.py'
     container.update(name='enrichment' if dedicated else 'policy',command=['python','/app/curation/'+entrypoint,'--root','/data'],
-        resources={'requests':{'cpu':'100m','memory':'512Mi'},'limits':{'cpu':'4' if dedicated else '2','memory':'3Gi'}})
+        resources={'requests':{'cpu':'100m','memory':'512Mi'},
+                   'limits':{'cpu':str(MAX_ENRICHMENT_PREPARATION_WORKERS) if dedicated else '2','memory':'3Gi'}})
     private_origins=next(e for e in container['env'] if e['name']=='CURATION_AI_PRIVATE_ORIGINS')
     container['env']=[e for e in container['env'] if e['name'] in ('ELASTICSEARCH_URL','SSL_CERT_FILE','EMBEDDING_URL','EMBEDDING_MODEL','EMBEDDING_CACHE_PATH','EMBEDDING_BATCH_SIZE','EMBEDDING_BATCH_CONCURRENCY')]+[
         {'name':'ELASTICSEARCH_INDEX','valueFrom':{'secretKeyRef':{'name':'eqarchives-policy-indexer-secrets','key':'es_index'}}},
         {'name':'POLICY_INDEX','valueFrom':{'secretKeyRef':{'name':'eqarchives-policy-indexer-secrets','key':'es_index'}}},
         {'name':'POLICY_JOB_NAME','value':name},{'name':'IMPORT_IMAGE','value':image}]
     if dedicated:
-        container['env'].append({'name':'LUNA_ENRICHMENT_WORKERS','valueFrom':{'configMapKeyRef':{
-            'name':'eqarchives-enrichment-tuning','key':'luna_workers','optional':True}}})
+        container['env'].extend({'name':env,'valueFrom':{'configMapKeyRef':{
+            'name':'eqarchives-enrichment-tuning','key':key,'optional':True}}}
+            for env,key in (('LUNA_ENRICHMENT_WORKERS','luna_workers'),('LUNA_PREPARATION_WORKERS','preparation_workers')))
     else:
         container['env'].append({'name':'POLICY_PREPARATION_WORKERS','value':'2'})
     container['volumeMounts']=[m for m in container['volumeMounts'] if m['mountPath'] in
@@ -108,9 +111,11 @@ def receipt(root,state):
         execution=result.get('execution',{})
         execution_keys=({'luna_workers',*ENRICHMENT_EXECUTION_COUNTERS} if dedicated else
                         {'preparation_workers','documents','stored_vectors_reused','submitted_inputs'})
+        max_preparation=MAX_ENRICHMENT_PREPARATION_WORKERS if dedicated else MAX_POLICY_PREPARATION_WORKERS
         if (not isinstance(execution,dict) or set(execution)-execution_keys
                 or any(type(v) is not int or not 0<=v<=10**12 for v in execution.values())
-                or execution.get('preparation_workers',0)>4 or execution.get('luna_workers',0)>MAX_LUNA_WORKERS):return None
+                or execution.get('preparation_workers',0)>max_preparation
+                or execution.get('luna_workers',0)>MAX_LUNA_WORKERS):return None
         enrichment=result.get('enrichment')
         if dedicated and enrichment is None:return None
         if enrichment is not None:

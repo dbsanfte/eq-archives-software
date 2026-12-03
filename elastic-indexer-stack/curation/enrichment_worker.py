@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-from threading import Lock
+from threading import Event, Lock
 import time
 
 from ai_provider import current_provider
@@ -27,7 +27,7 @@ from indexer.sqlite_state import SQLiteState
 from policy_enrichment import (COLLECTIONS, COUNTERS, FRONTIER_PAGE_SIZE, MAX_HELD_NEWSGROUPS, capture_identity,
                                metadata_patch, newsgroup_message_scope, prepare_refresh)
 from policy_maintenance import UPDATE_BATCH_SIZE, MaintenanceServices, YieldWork, foreground, identity
-from policy_pool import PreparationPool, WorkerLost
+from policy_pool import MAX_ENRICHMENT_PREPARATION_WORKERS, PreparationPool, WorkerLost
 from policy_sources import ServiceError, SourceError, Sources
 
 
@@ -46,7 +46,25 @@ PREPARATION_WORKERS = 2
 PREPARATION_POLL = .01
 EXECUTION_COUNTERS = ('embedding_waves', 'examined', 'checkpoint_views', 'rebuilt_views', 'frontier_queries',
                       'preparation_workers', 'preparation_retries', 'scope_budget_retries', 'scope_budget_exhausted',
-                      'scope_budget_bypassed', 'luna_coalesced_hits', 'luna_evidence_cache_hits', 'luna_prefix_requests')
+                      'scope_budget_bypassed', 'luna_coalesced_hits', 'luna_evidence_cache_hits', 'luna_prefix_requests',
+                      'luna_local_waits')
+
+
+def preparation_width(configured):
+    if configured == 'auto':
+        return min(MAX_ENRICHMENT_PREPARATION_WORKERS, max(1, (os.process_cpu_count() or 1) - 1))
+    if not re.fullmatch(r'[1-9]', configured) or int(configured) > MAX_ENRICHMENT_PREPARATION_WORKERS:
+        raise ValueError(f'Historical preparation workers must be auto or 1–{MAX_ENRICHMENT_PREPARATION_WORKERS}')
+    return int(configured)
+
+
+def wait_for_local_capacity(retry_at, check, stopped):
+    while True:
+        check()
+        remaining = retry_at - time.time()
+        if remaining <= 0:
+            return
+        stopped.wait(min(remaining, 1))
 
 
 def pending_scope(identifier):
@@ -278,6 +296,7 @@ def run(root, state, services, sources, job, account, *, seconds=SLICE_SECONDS, 
     # All graders update the same SQLite budget. Keep network I/O outside this lock.
     writer = Lock()
     gates, gate_guard = {}, Lock()
+    stopped = Event()
 
     def check():
         if time.monotonic() >= deadline or should_yield():
@@ -288,7 +307,7 @@ def run(root, state, services, sources, job, account, *, seconds=SLICE_SECONDS, 
         record = {'job': job, 'policy': passages.VERSION, 'model': gemma.MODEL, 'key': identity(),
                   'image': os.environ.get('IMPORT_IMAGE', ''), 'updated_at': time.time(), 'terminal': terminal,
                   **{k: counts[k] for k in COUNTERS}, 'phase': phase, 'next_at': next_at,
-                  'scanned': sum(counts[k] for k in COUNTERS), 'unresolved': 0, 'execution': counters,
+                  'scanned': sum(counts[k] for k in COUNTERS), 'unresolved': 0, 'execution': dict(counters),
                   'enrichment': {**counts, 'phase': phase, 'next_at': next_at}}
         save(state.root / (job + '.json'), record)
         return record
@@ -313,16 +332,31 @@ def run(root, state, services, sources, job, account, *, seconds=SLICE_SECONDS, 
     def grade(prepared, cache):
         def check_request():
             check()
-            if deadline - time.monotonic() < MIN_REQUEST_TIME_LEFT:
+            if stopped.is_set() or deadline - time.monotonic() < MIN_REQUEST_TIME_LEFT:
                 raise YieldWork()
 
         def client(path):
             return Luna(path, deadline=time.time() + LUNA_SECONDS, tls_context=tls_context)
-        with closing(enricher_factory(cache, '/run/secrets/luna_api_key', client_factory=client,
-                                     check=check_request, prepared_cache=True, writer=writer,
-                                     maintenance_flight=lambda key: join_evidence(cache, key, check_request))) as enricher:
-            patch = metadata_patch(enricher.enrich_for_maintenance(prepared.capture, prepared.source, prepared.grounding))
-            return patch, enricher.evidence_cache_hit, enricher.prefix_requests
+        prefix_requests = 0
+        while True:
+            check_request()
+            try:
+                with closing(enricher_factory(cache, '/run/secrets/luna_api_key', client_factory=client,
+                                             check=check_request, prepared_cache=True, writer=writer,
+                                             maintenance_flight=lambda key: join_evidence(cache, key, check_request))) as enricher:
+                    try:
+                        patch = metadata_patch(enricher.enrich_for_maintenance(prepared.capture, prepared.source, prepared.grounding))
+                    finally:
+                        prefix_requests += enricher.prefix_requests
+                    return patch, enricher.evidence_cache_hit, prefix_requests
+            except LunaRatePause as error:
+                if not error.local:
+                    raise
+                # The reservation rolled back and all SQLite and evidence locks are free.
+                # Keep the prepared record and replay any already saved response on retry.
+                with writer:
+                    counters['luna_local_waits'] += 1
+                wait_for_local_capacity(datetime.fromisoformat(error.retry_at).timestamp(), check_request, stopped)
 
     def finish(identifier, result, reason=None):
         if result == 'concurrent_update':
@@ -470,6 +504,7 @@ def run(root, state, services, sources, job, account, *, seconds=SLICE_SECONDS, 
                            'enrichment_' + error.code)
             except Exception as error:
                 pause = pause or error
+                stopped.set()
             else:
                 counters['luna_coalesced_hits'] += int(cache_hit == 'inflight')
                 counters['luna_evidence_cache_hits'] += int(cache_hit == 'saved')
@@ -531,7 +566,7 @@ def run(root, state, services, sources, job, account, *, seconds=SLICE_SECONDS, 
         if budget['remaining_usd'] <= 0 and not profile.free:
             phase, next_at = 'waiting_budget', datetime.fromisoformat(budget['resets_at']).timestamp()
             return report(True)
-        if budget['luna_retry_at']:
+        if budget['luna_retry_at'] and not budget['luna_local_rate_wait']:
             phase, next_at = 'retry_wait', datetime.fromisoformat(budget['luna_retry_at']).timestamp()
             return report(True)
         if budget['enrichment_pending']:
@@ -545,6 +580,7 @@ def run(root, state, services, sources, job, account, *, seconds=SLICE_SECONDS, 
             try:
                 process(pool)
             finally:
+                stopped.set()
                 if preparation_pool:
                     preparation_pool.cancel_pending()
     except YieldWork:
@@ -578,10 +614,12 @@ def main():
     if not re.fullmatch(r'[1-9][0-9]{0,2}', configured_workers) or int(configured_workers) > MAX_WORKERS:
         raise ValueError(f'Historical Luna workers must be between 1 and {MAX_WORKERS}')
     workers = int(configured_workers)
+    prep_workers = preparation_width(os.environ.get('LUNA_PREPARATION_WORKERS', str(PREPARATION_WORKERS)))
     maximum = max(MAX_RECORDS, MAX_RECORDS * workers // BASELINE_WORKERS)
+    os.nice(5)  # Use otherwise idle CPU while yielding to interactive services.
     with closing(State('/indexing-state', identity())) as state, closing(MaintenanceServices()) as services, \
             Sources(['/archive-sources', '/archive'], '/data/publisher.git') as sources, \
-            closing(PreparationPool(sources.roots, sources.publication, PREPARATION_WORKERS,
+            closing(PreparationPool(sources.roots, sources.publication, prep_workers,
                                     enrichment=True, tasks=256, timeout=30)) as preparation_pool:
         result = run(args.root, state, services, sources, job, DailyBudget(os.environ['LUNA_DAILY_BUDGET_ROOT']),
                      workers=workers, maximum=maximum, preparation_pool=preparation_pool)

@@ -96,10 +96,12 @@ def test_paid_policy_slice_mounts_only_the_luna_item_and_shared_account(tmp_path
     assert secrets['eqarchives-curation-secrets']==[{'key':'luna_api_key','path':'luna_api_key'}]
     assert not pod['automountServiceAccountToken']
     assert container['resources'] == {'requests':{'cpu':'100m','memory':'512Mi'},
-                                      'limits':{'cpu':'4','memory':'3Gi'}}
+                                      'limits':{'cpu':'8','memory':'3Gi'}}
     assert {'name':'LUNA_DAILY_BUDGET_ROOT','value':'/luna-budget'} in container['env']
     assert {'name':'LUNA_ENRICHMENT_WORKERS','valueFrom':{'configMapKeyRef':{
         'name':'eqarchives-enrichment-tuning','key':'luna_workers','optional':True}}} in container['env']
+    assert {'name':'LUNA_PREPARATION_WORKERS','valueFrom':{'configMapKeyRef':{
+        'name':'eqarchives-enrichment-tuning','key':'preparation_workers','optional':True}}} in container['env']
     assert {'name':'staging','mountPath':'/luna-budget','subPath':'luna-budget'} in container['volumeMounts']
     assert all(m['readOnly'] for m in container['volumeMounts']
                if m['mountPath'] in ('/data','/archive-sources','/archive'))
@@ -126,7 +128,7 @@ def test_dedicated_budget_receipt_persists_pause_without_blocking_body_jobs(tmp_
     next_at=time.time()+3600
     progress=dict(job=state['name'],policy=passages.VERSION,model=gemma.MODEL,image=IMAGE,key=identity(),
                   scanned=76,unresolved=0,terminal=True,phase='waiting_budget',updated_at=time.time(),next_at=next_at,
-                  execution={'luna_workers':4,'embedding_waves':3,'examined':12,
+                  execution={'luna_workers':4,'embedding_waves':3,'examined':12,'preparation_workers':8,'luna_local_waits':2,
                              'scope_budget_retries':2,'scope_budget_exhausted':1},
                   enrichment={**counts,'last_reason':None,'phase':'waiting_budget','next_at':next_at},**counts)
     (tmp_path/'indexing-state').mkdir(exist_ok=True)
