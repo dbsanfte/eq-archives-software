@@ -1140,10 +1140,13 @@ while preserving rotation across collections.
 Operators can set `luna_workers` to 1–192 and `preparation_workers` to 1–8
 in the optional `eqarchives-enrichment-tuning` ConfigMap in `eqarchives-es`.
 Preparation defaults to two processes. `auto` uses the available logical CPUs
-with one reserved for coordination, within the same bounds. New slices read
-these settings at startup. Each dedicated Job can use all eight EQVM CPUs and
-runs at reduced Linux scheduling priority. Graders share the verified TLS
-context for that Job and maintain independent connections.
+with one reserved for coordination, within the same bounds. Both numeric and
+automatic settings are capped by the Job's memory limit at startup. The budget
+reserves 1 GiB for the coordinator and 640 MiB per preparation process to cover
+separate Gemma tokenizers and loading peaks. The 4 GiB Job can use up to four
+preparation processes and all eight EQVM CPUs at reduced Linux scheduling
+priority. Graders share the verified TLS context for that Job and maintain
+independent connections.
 Ramp traffic in measured steps and watch Luna latency, request rate, token usage
 and node health. The shared ledger paces admission at 8,000 requests/minute
 and 8 million tokens/minute. It uses settled token counts for the minute and

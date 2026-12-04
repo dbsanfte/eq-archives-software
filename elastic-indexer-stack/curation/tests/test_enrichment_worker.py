@@ -623,15 +623,24 @@ def test_local_rate_limit_keeps_the_prepared_records_in_the_same_job(tmp_path, m
         assert account.snapshot()['unresolved_usd'] == 0
 
 
-@pytest.mark.parametrize(('available', 'configured', 'expected'), [(8, 'auto', 7), (1, 'auto', 1),
-                                                                 (64, 'auto', 8), (8, '8', 8)])
-def test_historical_preparation_width_uses_local_cpu_with_a_bounded_pool(monkeypatch, available, configured, expected):
+@pytest.mark.parametrize(('available', 'memory', 'configured', 'expected'), [
+    (8, 3072, 'auto', 3), (8, 4096, 'auto', 4), (2, 4096, 'auto', 1),
+    (64, 8192, 'auto', 8), (8, 4096, '8', 4), (8, 4096, '2', 2),
+])
+def test_historical_preparation_width_fits_pod_memory(monkeypatch, available, memory, configured, expected):
     monkeypatch.setattr(enrichment_worker.os, 'process_cpu_count', lambda: available)
+    monkeypatch.setenv('ENRICHMENT_MEMORY_LIMIT_MIB', str(memory))
     assert enrichment_worker.preparation_width(configured) == expected
     with closing(PreparationPool((), None, workers=expected, enrichment=True)) as pool:
         assert pool.workers == expected
     with pytest.raises(ValueError, match='preparation workers'):
         enrichment_worker.preparation_width('9')
+
+
+def test_historical_preparation_refuses_budget_too_small_for_one_process(monkeypatch):
+    monkeypatch.setenv('ENRICHMENT_MEMORY_LIMIT_MIB', '1024')
+    with pytest.raises(ValueError, match='memory limit'):
+        enrichment_worker.preparation_width('1')
 
 
 def test_known_luna_throttle_keeps_reservation_and_can_resume_same_request(tmp_path):

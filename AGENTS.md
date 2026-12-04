@@ -1377,6 +1377,9 @@ Constrain the operator-owned `eqarchives-enrichment-tuning` ConfigMap's
 `luna_workers` override to 1–192 and apply it only to new historical Jobs.
 The same ConfigMap accepts `preparation_workers` from 1–8 or `auto`, which
 reserves one available logical CPU for coordination. The default is two.
+Clamp either setting to the pod's downward-API memory limit after reserving
+1 GiB for the coordinator and 640 MiB per preparation process. Each can load
+its own pinned tokenizer. A 4 GiB enrichment Job admits up to four processes.
 Ramp the paid traffic in measured steps while checking Luna latency and quota
 headroom, coordinator throughput, and host resources. Keep the 80% pacing
 targets of 8,000 requests/minute and 8 million tokens/minute. Daily token
@@ -1404,7 +1407,7 @@ decision. Keep the filter private, bounded and literal.
 Share a verified TLS context within each historical Job and keep each grader's
 connection independent. Dedicated enrichment Jobs can burst to EQVM's eight CPUs
 at reduced Linux scheduling priority with the existing low CPU request. Body
-maintenance keeps its two-CPU limit.
+maintenance keeps its two-CPU and 3 GiB limits.
 The LAN AI provider editor updates only the named operator-owned Secret. Preserve
 its revision across deploys and mount it only for the portal and paid workers.
 Read each projected profile at the record boundary. Keep in-flight spend bound

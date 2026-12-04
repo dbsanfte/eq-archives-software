@@ -43,6 +43,10 @@ MIN_REQUEST_TIME_LEFT = 15
 SUMMARY_BATCH_SIZE = 16
 SUMMARY_BATCH_WAIT = 1
 PREPARATION_WORKERS = 2
+# Each spawned process can load the pinned Gemma tokenizer, with a measured
+# startup RSS peak near 580 MiB. The coordinator also tokenizes summaries.
+COORDINATOR_MEMORY_MIB = 1024
+PREPARATION_MEMORY_MIB = 640
 PREPARATION_POLL = .01
 EXECUTION_COUNTERS = ('embedding_waves', 'examined', 'checkpoint_views', 'rebuilt_views', 'frontier_queries',
                       'preparation_workers', 'preparation_retries', 'scope_budget_retries', 'scope_budget_exhausted',
@@ -52,10 +56,16 @@ EXECUTION_COUNTERS = ('embedding_waves', 'examined', 'checkpoint_views', 'rebuil
 
 def preparation_width(configured):
     if configured == 'auto':
-        return min(MAX_ENRICHMENT_PREPARATION_WORKERS, max(1, (os.process_cpu_count() or 1) - 1))
-    if not re.fullmatch(r'[1-9]', configured) or int(configured) > MAX_ENRICHMENT_PREPARATION_WORKERS:
+        requested = min(MAX_ENRICHMENT_PREPARATION_WORKERS, max(1, (os.process_cpu_count() or 1) - 1))
+    elif not re.fullmatch(r'[1-9]', configured) or int(configured) > MAX_ENRICHMENT_PREPARATION_WORKERS:
         raise ValueError(f'Historical preparation workers must be auto or 1–{MAX_ENRICHMENT_PREPARATION_WORKERS}')
-    return int(configured)
+    else:
+        requested = int(configured)
+    memory_limit = int(os.environ.get('ENRICHMENT_MEMORY_LIMIT_MIB', '3072'))
+    capacity = (memory_limit - COORDINATOR_MEMORY_MIB) // PREPARATION_MEMORY_MIB
+    if capacity < 1:
+        raise ValueError('Historical enrichment memory limit cannot fit one preparation process')
+    return min(requested, capacity)
 
 
 def wait_for_local_capacity(retry_at, check, stopped):
