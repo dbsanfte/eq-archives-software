@@ -96,7 +96,9 @@ def test_paid_policy_slice_mounts_only_the_luna_item_and_shared_account(tmp_path
     assert secrets['eqarchives-curation-secrets']==[{'key':'luna_api_key','path':'luna_api_key'}]
     assert not pod['automountServiceAccountToken']
     assert container['resources'] == {'requests':{'cpu':'100m','memory':'512Mi'},
-                                      'limits':{'cpu':'8','memory':'3Gi'}}
+                                      'limits':{'cpu':'8','memory':'4Gi'}}
+    assert {'name':'ENRICHMENT_MEMORY_LIMIT_MIB','valueFrom':{'resourceFieldRef':{
+        'resource':'limits.memory','divisor':'1Mi'}}} in container['env']
     assert {'name':'LUNA_DAILY_BUDGET_ROOT','value':'/luna-budget'} in container['env']
     assert {'name':'LUNA_ENRICHMENT_WORKERS','valueFrom':{'configMapKeyRef':{
         'name':'eqarchives-enrichment-tuning','key':'luna_workers','optional':True}}} in container['env']

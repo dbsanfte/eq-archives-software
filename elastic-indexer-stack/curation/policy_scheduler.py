@@ -56,13 +56,16 @@ def job_for(name,image,*,enrichment=False):
     entrypoint='enrichment_worker.py' if dedicated else 'policy_maintenance.py'
     container.update(name='enrichment' if dedicated else 'policy',command=['python','/app/curation/'+entrypoint,'--root','/data'],
         resources={'requests':{'cpu':'100m','memory':'512Mi'},
-                   'limits':{'cpu':str(MAX_ENRICHMENT_PREPARATION_WORKERS) if dedicated else '2','memory':'3Gi'}})
+                   'limits':{'cpu':str(MAX_ENRICHMENT_PREPARATION_WORKERS) if dedicated else '2',
+                             'memory':'4Gi' if dedicated else '3Gi'}})
     private_origins=next(e for e in container['env'] if e['name']=='CURATION_AI_PRIVATE_ORIGINS')
     container['env']=[e for e in container['env'] if e['name'] in ('ELASTICSEARCH_URL','SSL_CERT_FILE','EMBEDDING_URL','EMBEDDING_MODEL','EMBEDDING_CACHE_PATH','EMBEDDING_BATCH_SIZE','EMBEDDING_BATCH_CONCURRENCY')]+[
         {'name':'ELASTICSEARCH_INDEX','valueFrom':{'secretKeyRef':{'name':'eqarchives-policy-indexer-secrets','key':'es_index'}}},
         {'name':'POLICY_INDEX','valueFrom':{'secretKeyRef':{'name':'eqarchives-policy-indexer-secrets','key':'es_index'}}},
         {'name':'POLICY_JOB_NAME','value':name},{'name':'IMPORT_IMAGE','value':image}]
     if dedicated:
+        container['env'].append({'name':'ENRICHMENT_MEMORY_LIMIT_MIB','valueFrom':{'resourceFieldRef':{
+            'resource':'limits.memory','divisor':'1Mi'}}})
         container['env'].extend({'name':env,'valueFrom':{'configMapKeyRef':{
             'name':'eqarchives-enrichment-tuning','key':key,'optional':True}}}
             for env,key in (('LUNA_ENRICHMENT_WORKERS','luna_workers'),('LUNA_PREPARATION_WORKERS','preparation_workers')))
