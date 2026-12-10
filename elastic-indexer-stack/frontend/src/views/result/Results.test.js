@@ -58,6 +58,7 @@ test('renders source evidence before a collapsed AI summary, with full detail av
   fireEvent.click(screen.getByRole('link', { name: 'An archived guide' }));
   expect(onClickLink).toHaveBeenCalledTimes(1);
   expect(screen.getByText('A matching passage')).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Matching passage' })).toBeInTheDocument();
   const summary = screen.getByText('AI-generated summary').closest('details');
   expect(summary).not.toHaveAttribute('open');
   expect(screen.getByText('A matching passage').compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -76,7 +77,7 @@ test('renders incomplete archive metadata without an empty snippet section', () 
     url: { raw: 'https://example.org/' }, thumbnail: { raw: '/thumbnail.webp' }
   }} />);
   expect(screen.getByRole('link', { name: 'Minimal record' })).toBeInTheDocument();
-  expect(screen.queryByText('From the archive')).not.toBeInTheDocument();
+  expect(screen.queryByText('Matching passage')).not.toBeInTheDocument();
   expect(screen.queryByText('AI-generated summary')).not.toBeInTheDocument();
   expect(screen.getByText('Open the full text to explore this record.')).toBeInTheDocument();
 });

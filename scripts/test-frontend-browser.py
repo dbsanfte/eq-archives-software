@@ -1150,15 +1150,26 @@ class FrontendBrowserTests(unittest.TestCase):
                         self.assertNotIn('text_full', fields)
                         self.assertNotIn('text', fields)
                         self.assertNotIn('llm_summary_vector', fields)
-                        self.assertEqual(body['highlight']['encoder'], 'html')
-                        self.assertEqual(body['highlight']['fields']['text_full']['number_of_fragments'], 1)
+                        metadata = body.get('size') == 1 and 'knn' in body and 'query' in body
+                        if metadata:
+                            self.assertNotIn('highlight', body)
+                        else:
+                            self.assertEqual(body['highlight']['encoder'], 'html')
+                            self.assertEqual(body['highlight']['fields']['text_full']['no_match_size'], 0)
                         self.assertTrue(all('inner_hits' not in query for query in body.get('knn', [])))
+                        # The lexical leg found this record through its summary. The
+                        # vector leg returns the API's projected, matching body excerpt.
+                        if 'knn' in body and 'query' not in body:
+                            highlight = {'highlight': {'text_full': ['The cyclops wanders near the shore.']}}
+                        elif 'ancient cyclops' in str(body.get('query')).lower() and 'query_string' not in str(body['query']):
+                            highlight = {}
+                        else:
+                            highlight = {'highlight': {'text_full': ['A <em>matching</em> archive passage']}}
                         facets = empty_facets()
                         facets["domain_name"] = {"buckets": [{"key": "example.org", "doc_count": 1}]}
                         route.fulfill(json={
                             "hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{
-                                "_id": doc_id, "_score": 1, "_source": fields,
-                                "highlight": {"text_full": ["A <em>matching</em> archive passage"]}
+                                "_id": doc_id, "_score": 1, "_source": fields, **highlight
                             }]}, **({"aggregations": {"facet_bucket_all": {"doc_count": 1, **facets}}}
                                     if 'aggs' in body else {})
                         })
@@ -1205,6 +1216,8 @@ class FrontendBrowserTests(unittest.TestCase):
                         page.wait_for_load_state('networkidle')
 
                     search('ancient cyclops', semantic=True)
+                    expect(card.get_by_text('The cyclops wanders near the shore.')).to_be_visible()
+                    expect(card.get_by_role('heading', name='Matching passage')).to_be_visible()
                     self.assertEqual(len(embeddings), 1)
                     self.assertEqual(embeddings[0]['input'], ['task: search result | query: ancient cyclops'])
                     self.assertIn('knn', requests[-1])
@@ -1215,6 +1228,7 @@ class FrontendBrowserTests(unittest.TestCase):
                         self.assertIn({'term': {'embedding_model': 'embeddinggemma-2-768-v1'}}, branch['filter'])
                     self.assertNotIn('embedding_model', str(requests[-1]['query']))
                     search('"ancient cyclops"')
+                    expect(card.get_by_text('A matching archive passage')).to_be_visible()
                     self.assertEqual(len(embeddings), 1)
                     self.assertNotIn('knn', requests[-1])
                     page.get_by_role('button', name='Advanced...', exact=True).click()

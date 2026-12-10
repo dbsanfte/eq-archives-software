@@ -18,6 +18,7 @@ from .limits import TextBudget
 from .http_limits import send_body
 from .ranking_policy import BROWSER_VECTOR_BOOST
 from .capacity import HTTP_SLOTS
+from .web_excerpts import HIGHLIGHT, SEMANTIC_PASSAGE, project_excerpts
 
 FACETS = {"domain_name", "llm_content_flavour", "file_type", "mime_type", "mailing_list_name", "llm_tags", "llm_topics", "llm_entities"}
 DATES = {"capture_date", "llm_guessed_date", "last_indexed", "llm_extracted_dates.date"}
@@ -27,8 +28,6 @@ LIST_FIELDS = ["id", "discussion", "title", "llm_summary", "llm_content_flavour"
                "domain_name", "parent_id", "thumbnail", "file_type", "mime_type", "last_indexed"]
 READER_FIELDS = ["title", "url", "alternate_url", "text_full", "llm_image_text_full", "capture_date",
                  "llm_guessed_date", "domain_name", "mailing_list_name", "file_type", "mime_type", "parent_id", "discussion"]
-HIGHLIGHT = {"encoder": "html", "fields": {"text_full": {
-    "fragment_size": 240, "number_of_fragments": 1, "no_match_size": 240}}}
 MAX_BODY = 96 * 1024
 BROWSER_REQUEST_SLOTS = HTTP_SLOTS
 
@@ -242,8 +241,9 @@ class Builder:
             result["_source"] = False
         if "post_filter" in value:
             result["post_filter"] = self.query(value["post_filter"])
-        if "highlight" in value:
-            # Never accept client-selected tags, encoders or source fields.
+        # Treat the older highlight request as an opt-in to fixed projections.
+        excerpts = "highlight" in value and size > 0 and result["_source"] is LIST_FIELDS
+        if excerpts and "query" in value:
             result["highlight"] = HIGHLIGHT
         if "sort" in value:
             result["sort"] = []
@@ -279,6 +279,8 @@ class Builder:
                 compiled.append({"term": {"embedding_model": model}})
                 result["knn"].append({"field": field, "query_vector": vector, "k": k,
                     "num_candidates": candidates, "boost": BROWSER_VECTOR_BOOST, "filter": compiled})
+                if excerpts and field == "text.vector" and "query" not in value:
+                    result["knn"][-1]["inner_hits"] = SEMANTIC_PASSAGE
             if result["knn"] and "query" not in value:
                 # A default match_all would OR unembedded records into a
                 # vector-only request and hide an empty model frontier.
@@ -346,6 +348,8 @@ class WebAPI:
             if operation == "count":
                 result = {"count": result["hits"]["total"]["value"]}
                 self.count_cache = (time.monotonic() + 30, result)
+            else:
+                project_excerpts(result)
             return JSONResponse(result, headers=headers)
         except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
             return JSONResponse({"error": {"code": "invalid_request", "message": "Unsupported search request. Use at most 1,000 results and refine your filters."}}, status_code=400, headers=headers)

@@ -24,7 +24,7 @@ function ResultBody({ summaryHTML, textHTML }) {
       <div className="sui-result__details">
         {textHTML && (
           <section className="result-text-snippet">
-            <h3>From the archive</h3>
+            <h3>Matching passage</h3>
             <div><Snippet html={textHTML} /></div>
           </section>
         )}

@@ -100,6 +100,16 @@ test('RRF combines ranks once per ID, clips each head and orders Unicode ties de
   expect(fuseResults(Array.from({ length: 101 }, (_, n) => result(String(n))), [])).toHaveLength(100);
 });
 
+test('fills missing excerpts from the semantic leg without replacing lexical matches or metadata', () => {
+  const lexical = [result('shared'), { ...result('both'), text_full: { snippet: '<em>Keyword</em> evidence' } }];
+  const semantic = ['shared', 'both', 'semantic-only'].map(id => ({ ...result(id), title: { raw: 'Other title' },
+    text_full: { snippet: ['Selected source passage'] } }));
+  const rows = new Map(fuseResults(lexical, semantic).map(row => [row._meta.id, row]));
+  expect(rows.get('shared')).toEqual({ ...lexical[0], text_full: { snippet: ['Selected source passage'] } });
+  expect(rows.get('both')).toBe(lexical[1]);
+  expect(rows.get('semantic-only')).toBe(semantic[2]);
+});
+
 test('fixed fusion head precedes a deduplicated lexical tail with stable back navigation', async () => {
   const { fused, search, lexical, semantic } = fixture();
   const first = await fused(state, {});
