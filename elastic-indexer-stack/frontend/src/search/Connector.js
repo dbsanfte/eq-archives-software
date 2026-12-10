@@ -34,7 +34,7 @@ export const createConnector = (paramsRef) => {
     };
     requestBody.highlight = {
       encoder: "html",
-      fields: { text_full: { fragment_size: 240, number_of_fragments: 1, no_match_size: 240 } }
+      fields: { text_full: { fragment_size: 240, number_of_fragments: 2, no_match_size: 0 } }
     };
     // Debug: Log filter count at post-process time
     console.log(`[Connector] Post-processing - Filter count: ${filterRegistry.getFilterCount()}`);
@@ -81,6 +81,7 @@ export const createConnector = (paramsRef) => {
         delete requestBody.aggs;
       } else {
         requestBody.size = 1;
+        delete requestBody.highlight;
       }
     }
 

@@ -1,6 +1,7 @@
 import { relevanceSearch } from './Reranking';
 import { usesQuerySyntax } from './QueryPolicy';
 import { CAPTURE_WINDOW } from './GroupedSearch';
+import { snippetHtml } from './DiscussionIdentity';
 
 export const FUSION_WINDOW = 100;
 const TAIL_BATCH = 50;
@@ -25,7 +26,11 @@ export function fuseResults(lexical, semantic) {
       if (seen.has(id)) return;
       seen.add(id);
       scores.set(id, (scores.get(id) || 0) + 1 / (61 + n));
-      if (!documents.has(id)) documents.set(id, result);
+      const first = documents.get(id);
+      if (!first) documents.set(id, result);
+      else if (!snippetHtml(first) && snippetHtml(result)) {
+        documents.set(id, { ...first, text_full: { ...first.text_full, snippet: result.text_full.snippet } });
+      }
     });
   }
   return Array.from(scores.keys()).sort((a, b) => scores.get(b) - scores.get(a) || compareIds(a, b))

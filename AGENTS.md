@@ -99,6 +99,9 @@ bounded TCP send buffers, so Docker's forwarded-port buffers cannot absorb its
 entire fixture body and conceal transport backpressure. Keep proxy/routing tests
 separate and retain the same busy/recovery assertions.
 Keep snippets as safe text/em elements and summaries as text, plus the CSP.
+Result cards use fixed scored keyword highlights or one source chunk from the
+semantic retrieval leg. Strip generated reader URL headers, omit unmatched
+openings, and discard nested hit details before returning the bounded excerpt.
 Run the MCP tests, public-security manifest checks, real Chromium regressions and
 `check-public-security.py`; deploy the API before frontend and isolation policies
 after old frontend pods retire. Only the Elasticsearch Service is CI-managed;

@@ -36,6 +36,52 @@ def test_browser_search_rebuilds_bounds_projection_highlights_and_hybrid_filters
     assert all(branch['boost']==10 and branch['filter'][-1]=={'term':{'embedding_model':'embeddinggemma-2-768-v1'}} for branch in result['knn'])
 
 
+def test_card_excerpts_keep_keyword_matches_after_reader_headers_and_omit_unmatched_openings():
+    def es(request):
+        fields = json.loads(request.content)['highlight']['fields']
+        assert fields['text_full']['no_match_size'] == 0
+        return httpx.Response(200, json={'hits': {'hits': [
+            {'_id': 'guide', 'highlight': {'text_full': [
+                '**Alternate <em>Page URL</em>:** https:&#x2F;&#x2F;web.archive.org/web/date/http://example.org/',
+                'Hunt the <em>cyclops</em> near the coast.']}},
+            {'_id': 'no-match', 'highlight': {'text_full': ['**Page URL:** https://example.org/\nTitle only']}},
+            {'_id': 'ocr', 'highlight': {'llm_image_text': ['An <em>annotated</em> map']}},
+        ]}})
+    with TestClient(create_app(make_archive(es))) as client:
+        response = client.post(URL, json={'highlight': {}, 'query': {'match_all': {}}})
+    assert response.status_code == 200
+    guide, no_match, ocr = response.json()['hits']['hits']
+    assert guide['highlight'] == {'text_full': ['Hunt the <em>cyclops</em> near the coast.']}
+    assert 'highlight' not in no_match
+    assert ocr['highlight'] == {'text_full': ['An <em>annotated</em> map']}
+
+
+def test_cards_project_only_one_bounded_escaped_nested_vector_excerpt():
+    def es(request):
+        body = json.loads(request.content)
+        assert 'query' not in body and 'highlight' not in body and body['_source'] == LIST_FIELDS
+        assert body['knn'][0]['inner_hits'] == {'name': 'semantic_passage', 'size': 1, '_source': ['text.text_chunk']}
+        hit = {'_nested': {'field': 'text', 'offset': 7}, '_source': {
+            'text_chunk': '**Page URL:** https://example.org\nThe <named> monster & its loot. ' + 'More notes. ' * 50,
+            'vector': VECTOR}}
+        def record(identifier, row):
+            return {'_id': identifier, 'inner_hits': {'semantic_passage': {'hits': {'hits': [row]}}}}
+        return httpx.Response(200, json={'hits': {'hits': [record('selected', hit),
+            record('wrong-field', {**hit, '_nested': {'field': 'other', 'offset': 0}})]}})
+
+    branch = {'field': 'text.vector', 'k': 2, 'num_candidates': 10, 'query_vector': VECTOR}
+    with TestClient(create_app(make_archive(es))) as client:
+        response = client.post(URL, json={'knn': [branch], 'highlight': {}})
+        assert client.post(URL, json={'knn': [{**branch, 'inner_hits': {'size': 99}}], 'highlight': {}}).status_code == 400
+    assert response.status_code == 200
+    selected, wrong = response.json()['hits']['hits']
+    assert wrong == {'_id': 'wrong-field'}
+    assert set(selected) == {'_id', 'highlight'}
+    snippet, = selected['highlight']['text_full']
+    assert snippet.startswith('The &lt;named&gt; monster &amp; its loot.')
+    assert 'Page URL' not in snippet and len(snippet) < 320 and snippet.endswith('…')
+
+
 @pytest.mark.parametrize('extra',[
  {'script_fields':{'pwn':{'script':'return 1;'}}}, {'runtime_mappings':{}}, {'profile':True},
  {'explain':True},{'stored_fields':['*']},{'search_after':[0]}, {'size':10000},{'from':1000},

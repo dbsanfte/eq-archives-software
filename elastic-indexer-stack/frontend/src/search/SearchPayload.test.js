@@ -27,7 +27,7 @@ test.each(['', 'ancient cyclops', '"ancient cyclops"'])('keeps cards lightweight
     request._source.includes.includes(name) && !excluded(name)));
   expect(selected).toEqual({ title: 'Ancient Cyclops', llm_summary: 'Summary' });
   expect(request.highlight.fields.text_full).toEqual({
-    fragment_size: 240, number_of_fragments: 1, no_match_size: 240
+    fragment_size: 240, number_of_fragments: 2, no_match_size: 0
   });
   expect(request.highlight.encoder).toBe('html');
   expect(request.highlight.fields).not.toHaveProperty('text');
