@@ -1465,6 +1465,9 @@ its host network to reach the `eqarchives-wayback-tunnel.service` listener on
 `eqvm` loopback. Ruby retains Wayback's HTTPS hostname, certificate checks and
 request budgets. The shared transport keeps one connection open at a time and
 renews it after 32 successful responses. Retry cooldowns continue across renewals.
+Background queue size probes use the same connection. They run at least 90
+seconds apart while a capture is running, and return to the normal 15-second
+poll when the capture worker is idle. Claims use the latest saved estimates.
 
 The Azure VM and static addresses are in `eqarchives-wayback-relay-rg`. Its
 HAProxy listener is bound to VM loopback and distributes new TCP connections to

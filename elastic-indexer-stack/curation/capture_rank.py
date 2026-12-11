@@ -28,6 +28,7 @@ RANK_ROWS = f"""SELECT c.id,c.state,c.rowid,c.scope,{MODE},c.decision,
     FROM candidates c WHERE c.state IN {ELIGIBLE_STATES}"""
 
 PROBE_INTERVAL = 15
+ACTIVE_CAPTURE_PROBE_INTERVAL = 90
 PROBE_SECONDS = 12
 RETRY_DELAY = timedelta(hours=1)
 

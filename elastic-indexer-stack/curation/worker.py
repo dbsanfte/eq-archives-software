@@ -15,7 +15,7 @@ from common import CrawlError, Store, capture_scope, digest, now, save
 from campaign_storage import initialize as initialize_campaign
 from capture_flow import Action, UNDO_SECONDS, transition
 from capture_queue import claim, claim_resume, has_ready_entry, next_entry
-from capture_rank import PROBE_INTERVAL, measure_next
+from capture_rank import ACTIVE_CAPTURE_PROBE_INTERVAL, PROBE_INTERVAL, measure_next
 from crawler import parser
 from discovery import discover
 from acquisition import Downloader, sample
@@ -667,8 +667,17 @@ class Worker:
 
     def run_capture_ranking(self):
         prefer_continuation = False
+        last_probe = None
         while not self.stop.wait(PROBE_INTERVAL):
             try:
+                started = time.monotonic()
+                if last_probe is not None and started - last_probe < ACTIVE_CAPTURE_PROBE_INTERVAL:
+                    with connect(self.root) as store:
+                        capturing = store.db.execute("""SELECT 1 FROM operations
+                            WHERE kind='capture' AND state='running' LIMIT 1""").fetchone()
+                    if capturing:
+                        continue
+                last_probe = started
                 measure_next(self.root, self.transport, prefer_continuation=prefer_continuation)
             except (sqlite3.Error, OSError):
                 LOG.warning('Capture size check paused; current queue ranks are retained')

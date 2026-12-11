@@ -1559,8 +1559,10 @@ each tier order by estimated distinct archived pages, early capture tier, then
 queue time. Use the same order for compact and legacy views, position and next up.
 Size checks use one bounded, scope-filtered Wayback catalog page per background
 turn and a durable continuation. They share the persistent transport with capture
-and discovery. Missing estimates and probe failures never prevent a claim, and
-an estimate must match the current approved scope. Keep approval/undo grace,
+and discovery. Space background probes at least 90 seconds apart while a capture
+is running and use the 15-second poll cadence while idle. Missing estimates and
+probe failures never prevent a claim. Estimates must match the current approved
+scope. Keep approval/undo grace,
 held failures, atomic resume ownership and active capture checkpoints intact.
 Maintain the compact capture rank projection within the candidate transaction and
 backfill existing queued rows once. Read held/size metadata at claim time. Check for
