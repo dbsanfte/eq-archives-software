@@ -95,6 +95,36 @@ def test_capture_then_publication_operation_is_durable_without_any_index_write(c
     finally:worker.lease.close()
 
 
+def test_capture_ranking_probes_less_often_during_downloads(candidate, monkeypatch):
+    root, _ = candidate
+    with connect(root) as store:
+        operation = enqueue(store, 'capture', {})
+        store.db.execute("UPDATE operations SET state='running' WHERE id=?", (operation,))
+        store.db.commit()
+
+    clock = 0
+    probes = []
+
+    def wait(seconds):
+        nonlocal clock
+        clock += seconds
+        if clock == 120:
+            with connect(root) as store:
+                store.db.execute("UPDATE operations SET state='completed' WHERE id=?", (operation,))
+                store.db.commit()
+        return clock > 135
+
+    def probe(root, transport, *, prefer_continuation):
+        probes.append((clock, prefer_continuation))
+
+    monkeypatch.setattr('worker.time', SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr('worker.measure_next', probe)
+    worker = SimpleNamespace(root=root, transport=object(), stop=SimpleNamespace(wait=wait))
+    Worker.run_capture_ranking(worker)
+
+    assert probes == [(15, False), (105, True), (120, False), (135, True)]
+
+
 def test_unknown_download_failure_stays_interrupted_and_sanitizes_upstream_details(candidate,monkeypatch):
     root,row=candidate
     with connect(root) as store:
