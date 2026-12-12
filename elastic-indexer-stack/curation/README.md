@@ -196,7 +196,7 @@ external navigation links, with no workflow action or paid work on refresh.
    identify item databases and bestiaries that have a broader saved grade category.
    Within each tier, larger estimated page counts come first, then sites sampled
    in 1999–2001, then earlier approvals. While a download runs, new approvals and
-   updated estimates can change which site is next. Only one site is claimed at a time, keeping later
+   updated estimates can change which site is next. Each of two capture slots claims one site, keeping later
    sites in Queue and available to Undo. The explicit operator batch API still
    accepts up to five sites; existing claimed batches keep their saved work.
    Background Wayback checks count distinct readable URLs in the approved scope
@@ -246,8 +246,8 @@ external navigation links, with no workflow action or paid work on refresh.
    workspace, including complete extracted source and multiple dated versions.
    Publication and indexing have an independent worker. They continue during a
    long capture, and a slow archive commit or waiting import cannot hold up
-   downloads. Each worker processes its own durable queue serially; capture,
-   discovery and evidence checks still share one persistent Wayback client at a time.
+   downloads. Two capture workers share a ranked queue. They take turns with
+   discovery and evidence checks on up to two persistent Wayback connections.
    Publication makes one fast-forward archive commit per site, including
    `crawl-manifests/<batch-id>.json`. Import waits only for another unfinished,
    unsuspended foreground capture import in `eqarchives-es`, including pending or
@@ -825,25 +825,25 @@ Jobs. Disk-pressure image garbage collection may remove locally built reindex
 images: restore the **same** image from Docker into k3s/containerd after dependent
 services are healthy, letting the existing pending Job resume itself.
 
-One replica uses `Recreate` and an exclusive process lease covering three operation
-threads: candidate gathering (discovery, manual sites and evidence grading), capture,
-and publication. A separate import reconciler under the same lease observes
+One replica uses `Recreate` and an exclusive process lease covering candidate
+gathering, two independent capture workers, and serial publication. A separate
+import reconciler under the same lease observes
 completion and submits approved imports every ten seconds, with an immediate
 wake after publication. Long Git work cannot hold that loop. It retains one
-foreground import slot and never restarts legacy reindex Jobs. Health and graceful
-shutdown include all four threads. Atomic SQLite claims prevent two operations from using the same worker; API actions and retries check only
-their own worker. `/api/queue` includes uncapped `workers.candidates`,
-`workers.capture` and `workers.indexing` activity independently of its recent-operations
-list. Capture and candidate gathering take fair turns on one persistent Wayback
-connection, one bounded downloader command at a time. Following upstream
+foreground import slot. Atomic SQLite claims admit at most two capture operations.
+`/api/queue` lists both in `active_captures` independently of the recent operations.
+The `workers.capture` field continues to show the first slot in use. Capture and
+candidate gathering take fair turns across at most two persistent Wayback
+connections, with one bounded command per connection. Following upstream
 [PR #280](https://github.com/hartator/wayback-machine-downloader/pull/280), the
-Net::HTTP session stays open with no fixed request delay or bandwidth cap;
-rate-limit backoff remains shared. This connection policy also applies to resumed
+Net::HTTP sessions stay open with no fixed request delay or bandwidth cap.
+Before retries, redirects or new requests, both clients check the shared cooldown.
+This connection policy also applies to resumed
 legacy capture plans, without rewriting saved manifests or changing cumulative
 limits. Each operation keeps its own
 cumulative request/byte/time budget; waiting counts toward its original deadline.
-A large file may delay the next sample, but an entire site cannot monopolize the
-connection. Closing a downloader session leaves the shared connection available.
+The pool returns each connection after its command and keeps it open for reuse.
+Concurrent capture writes share the staging disk headroom.
 
 Temporary SQLite BUSY/LOCKED contention retries on the next worker turn, retaining
 queued work and live worker threads. Progress and completion writes after a
@@ -871,7 +871,7 @@ enrichment priority still apply. A failed refreshed check waits for review while
 other sites continue. Capture approval is possible only after the new source
 judgment passes validation and the saved automatic selection policy accepts it.
 
-Health requires all three threads and the shared transport; shutdown retains the
+Health requires both capture workers, the other operation workers and the shared transport. Shutdown retains the
 lease while any worker has an in-flight request. Restart retains payloads,
 approvals and progress. Interrupted manual operations require explicit resume; enabled
 automatic mode can resume only its own operations under retained limits. Lost transport responses
@@ -1463,9 +1463,10 @@ The operator-owned `eqarchives-wayback-relay` ConfigMap in `eqarchives-es`
 enables the relay when its `port` key is set to `18442`. The curation pod uses
 its host network to reach the `eqarchives-wayback-tunnel.service` listener on
 `eqvm` loopback. Ruby retains Wayback's HTTPS hostname, certificate checks and
-request budgets. The shared transport keeps one connection open at a time and
-renews it after 32 successful responses. Retry cooldowns continue across renewals.
-Background queue size probes use the same connection. They run at least 90
+request budgets. The shared transport keeps up to two connections open and
+renews each after 32 successful responses. Retry cooldowns apply to both
+connections and continue across renewals.
+Background queue size probes share that pool. They run at least 90
 seconds apart while a capture is running, and return to the normal 15-second
 poll when the capture worker is idle. Claims use the latest saved estimates.
 

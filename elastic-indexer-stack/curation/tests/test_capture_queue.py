@@ -1,5 +1,5 @@
 import json
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import threading
 
 import pytest
@@ -72,7 +72,7 @@ def test_queue_exceeds_one_page_and_drains_in_bounded_batches(tmp_path,monkeypat
         # Later sites remain undoable even after the grace period has expired.
         assert call(app,'POST','/api/undo',{'id':rows[1]['id'],'manifest_sha256':rows[1]['manifest_sha256']}).status_code==200
         worker.capture_queue()
-        assert len(call(app,'GET','/api/queue?filter=all').json()['operations'])==1
+        assert len(call(app,'GET','/api/queue?filter=all').json()['active_captures'])==2
         def complete(root,batch_id,sites,progress):
             return {'schema':1,'batch_id':batch_id,'sites':sites,'captures':[
                 {**site['captures'][0],'candidate_id':site['id'],'archive_path':archive_path(site['captures'][0])} for site in sites]}
@@ -82,7 +82,7 @@ def test_queue_exceeds_one_page_and_drains_in_bounded_batches(tmp_path,monkeypat
         assert recent['total']==1 and all(row['coverage']['capture']['batch_id'] for row in recent['candidates'])
         assert call(app,'POST','/api/undo',{'id':rows[0]['id'],'manifest_sha256':rows[0]['manifest_sha256']}).status_code==409
         worker.capture_queue()
-        assert call(app,'GET','/api/queue?filter=approved').json()['approved']==58
+        assert call(app,'GET','/api/queue?filter=approved').json()['approved']==57
     finally:worker.lease.close()
 
 
@@ -160,14 +160,73 @@ def test_capture_reranks_approvals_after_active_site_finishes(candidate, monkeyp
         listed = call(app, 'GET', '/api/queue?filter=queued&compact=1').json()
         assert listed['workers']['capture']['payload']['sites'][0]['id'] == current['id']
         order = [expected[kind] for kind in ('aggregator','independent_information','forum','guild')]
-        assert [row['id'] for row in listed['candidates']] == order
-        assert listed['activity']['next_capture']['id'] == order[0]
-        assert [row['id'] for row in call(app, 'GET', '/api/queue?filter=approved').json()['candidates']] == order
-        for index, identifier in enumerate(order, 1):
+        assert [item['payload']['sites'][0]['id'] for item in listed['active_captures']] == [current['id'], order[0]]
+        assert [row['id'] for row in listed['candidates']] == order[1:]
+        assert listed['activity']['next_capture']['id'] == order[1]
+        assert [row['id'] for row in call(app, 'GET', '/api/queue?filter=approved').json()['candidates']] == order[1:]
+        for index, identifier in enumerate(order[1:], 1):
             assert call(app, 'GET', f'/api/candidate?id={identifier}').json()['queue_position'] == index
         worker.operation()
         worker.capture_queue()
         assert call(app, 'GET', '/api/queue?filter=queued&compact=1').json()['workers']['capture']['payload']['sites'][0]['id'] == order[0]
+    finally:
+        worker.close()
+
+
+def test_two_active_captures_and_one_waiting_until_a_slot_opens(candidate, monkeypatch):
+    root, first = candidate
+    second = add_candidate(root, 'http://second.example/')
+    third = add_candidate(root, 'http://third.example/')
+    app = create_app(root, start_worker=False)
+    for site in (first, second, third):
+        assert approve(app, site).status_code == 200
+    make_due(root)
+
+    entered = {row['id']: threading.Event() for row in (first, second, third)}
+    release = {row['id']: threading.Event() for row in (first, second, third)}
+
+    def capture(root, batch_id, sites, progress):
+        site, = sites
+        progress({'phase': 'downloading', 'files': 1})
+        entered[site['id']].set()
+        assert release[site['id']].wait(20)
+        return {'schema': 1, 'batch_id': batch_id, 'sites': sites, 'captures': [
+            {**site['captures'][0], 'candidate_id': site['id'], 'archive_path': archive_path(site['captures'][0])}]}
+
+    monkeypatch.setattr('worker.capture_sites', capture)
+    worker = Worker(root)
+
+    def run_capture():
+        worker.capture_queue()
+        worker.operation()
+
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            try:
+                running = [pool.submit(run_capture), pool.submit(run_capture)]
+                assert entered[first['id']].wait(4)
+                assert entered[second['id']].wait(4)
+                pool.submit(run_capture).result(timeout=4)
+                listing = call(app, 'GET', '/api/queue?compact=1&filter=capturing').json()
+                assert listing['capture_slots'] == 2
+                assert {op['payload']['sites'][0]['id'] for op in listing['active_captures']} == {first['id'], second['id']}
+                assert [op['result']['progress']['files'] for op in listing['active_captures']] == [1, 1]
+                detail = call(app, 'GET', f"/api/candidate?id={third['id']}").json()
+                assert detail['queue_position'] == 1 and detail['queue_blocker']
+                assert not entered[third['id']].is_set()
+                release[first['id']].set()
+                _, unfinished = wait(running, timeout=4, return_when=FIRST_COMPLETED)
+                assert len(unfinished) == 1
+                resumed = pool.submit(run_capture)
+                assert entered[third['id']].wait(4)
+                assert not release[second['id']].is_set()
+                release[third['id']].set()
+                resumed.result(timeout=4)
+            finally:
+                for event in release.values():
+                    event.set()
+        with connect(root) as store:
+            assert store.db.execute("SELECT COUNT(*) FROM operations WHERE kind='capture' AND state='completed'").fetchone()[0] == 3
     finally:
         worker.close()
 

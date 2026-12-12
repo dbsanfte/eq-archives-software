@@ -41,9 +41,11 @@ def test_resume_joins_queue_during_other_capture_and_keeps_checkpoint(candidate,
     account.configure({'enabled': automatic, 'daily_usd': 2, 'min_grade': 2, 'grading_criteria': '', 'revision': 0})
     worker = Worker(root)
     try:
-        other = add_candidate(root, url='http://other.example/')
-        assert approve(app, other).status_code == 200
+        for host in ('other', 'another'):
+            other = add_candidate(root, url=f'http://{host}.example/')
+            assert approve(app, other).status_code == 200
         make_due(root)
+        worker.capture_queue()
         worker.capture_queue()
         before = call(app, 'GET', '/api/queue?filter=all').json()['workers']['capture']
         source = root / row['captures'][0]['path']
@@ -54,7 +56,7 @@ def test_resume_joins_queue_during_other_capture_and_keeps_checkpoint(candidate,
         assert call(app, 'POST', '/api/resume', {'id': op}).status_code == 409
         queued = call(app, 'GET', '/api/queue?filter=queued').json()
         assert queued['stage_counts']['queued'] == queued['approved'] == 1
-        assert queued['stage_counts']['capturing'] == 1
+        assert queued['stage_counts']['capturing'] == 2
         assert queued['candidates'][0]['state'] == 'capture_resume_queued'
         assert queued['candidates'][0]['capture_operation_id'] == op
         assert queued['workers']['capture'] == before

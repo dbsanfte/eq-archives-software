@@ -550,10 +550,10 @@ fail visibly rather than create an empty graph. Curation's eqvm state is on
 `/mnt/samsung/eqarchives-curation`, persistently bound to the existing PVC path;
 k3s requires that mount at boot. Preserve paths, ownership and all private ledgers
 during checksum-verified offline moves. Local-path PVC sizes are not quotas.
-Wayback requests are serial through a persistent client,
-using the persistent Net::HTTP approach from upstream PR #280: no fixed request
-delay or bandwidth cap, with cumulative request/byte/time budgets and bounded
-422/429 backoff.
+Wayback requests are serial per persistent client, using Net::HTTP from
+upstream PR #280. The portal shares up to two connections. Keep cumulative
+request/byte/time budgets and shared bounded 422/429 backoff, with zero fixed
+request delay and zero bandwidth cap.
 Paid Luna grading is explicit and separately budgeted; model judgments are not
 human approval. Preserve complete evidence, exact URL/date identity, source
 hash checks and stale-decision rejection. The pilot stages bounded page samples,
@@ -612,7 +612,7 @@ a deep link only to a source-evidenced dedicated EQ homepage/subsite boundary;
 never infer a mixed parent host's topic from an EQ child. Within an established
 EQ boundary capture generously: all descendants, assets, dates, galleries, social
 pages, lore and off-topic community discussion. Do not add per-page EQ keyword
-filters. Optional context uses the same serial Wayback client and cumulative
+filters. Optional context uses the same Wayback connection pool and cumulative
 budgets: at most two in-scope frame/entry targets and two homepage boundaries
 (one source-linked ancestor plus the account root), at most two dated captures
 per homepage. Keep complete grading text within 120,000 characters; missing parent
@@ -646,7 +646,7 @@ Never let one failed site hold a worker queue, in either manual or automatic mod
 Each explicit Discover run targets
 50 new sites meeting its saved minimum grade (default 2), continuing past low grades and unavailable samples, until the target,
 one-hour deadline or $2 total Luna reservation cap is reached. Stop visibly when
-links are exhausted; pause on transport/authentication failures. Keep serial
+links are exhausted; pause on transport/authentication failures. Keep bounded
 Wayback transport and cumulative limits, incremental source-bound results,
 durable reservations and the original deadline on explicit resume. Old fixed
 shortlists and one-site manual checks retain their original bounds.
@@ -676,8 +676,8 @@ independently of capped batch inventories. Preserve existing operator API filter
 Confirmation and error notifications have an accessible 44px close button. Closing
 a message never sends an action, undoes a decision or changes the selected route;
 polling must not reopen a dismissed message. Preserve the separate Undo action.
-The queue has no count cap. After the 60-second approval grace period the worker
-claims the highest-ranked eligible site just before starting it. Keep later sites queued
+The queue has no count cap. After the 60-second approval grace period each free
+capture slot claims the highest-ranked eligible site just before starting it. Keep later sites queued
 and undoable until they start; the explicit operator API retains its five-site
 batch limit and existing claimed work remains unchanged. Preserve typed transitions,
 atomic Undo/claim locking and durable progress in the appropriate stage. A temporary
@@ -685,27 +685,29 @@ capture failure automatically rejoins the ranked queue when its saved retry time
 unknown or integrity failures need explicit resume and never hold the capture queue. Explicit capture
 resume joins the uncapped capture queue, even while another capture runs or automatic
 mode is on. Retain the operation, batch, approval, sources and cumulative budgets;
-claim only when the capture worker is free. Cancel queued resume restores the pause
+claim only when a capture slot is free. Cancel queued resume restores the pause
 until atomic claiming wins, and prevents automatic restart recovery from overriding
 that cancellation. Existing multi-site batches resume together. Retain failed
 preflight approvals as undoable entries with a decision-bound error; skip them
 until the operator changes the approval. Show failures independently of capped
 operation lists, and isolate import submission failures per site. Reconcile an
 uncertain Kubernetes create before advancing; retain the foreground-import serialization guard.
-Candidate gathering,
-capture, and publication have independent serial workers under one process lease;
-slow downloads, Git publication and waiting imports must not block the other
-workers. Scope busy checks, claims and explicit resume to the relevant worker.
-Share one persistent Wayback client across capture, discovery and evidence checks,
-with fair turns per bounded command, no fixed request delay or bandwidth cap,
-shared backoff and separate durable operation budgets. Apply this connection policy
+Candidate gathering and publication each have a serial worker. Two capture workers
+draw from the same atomic ranked queue under that process lease. Scope busy checks,
+claims and explicit resumes to the relevant lane. Include both capture workers in
+health and shutdown and expose their individual operations in `active_captures`.
+Share up to two persistent Wayback clients across capture, discovery and evidence
+checks, with fair turns per bounded command and separate durable operation budgets.
+Share retry cooldowns across both clients before each new HTTP request, including
+redirects and retries. Bound concurrent file writes against the staging reserve.
+Apply this connection policy
 to resumed portal work without rewriting saved source manifests or cumulative
 limits. Waiting counts toward the original deadline; closing a session
 must not close another worker’s connection. Keep serial publication with the
 foreground-import serialization guard.
 The optional operator-owned `eqarchives-wayback-relay` ConfigMap routes only
-Wayback through the authenticated host loopback tunnel. Keep TLS verification,
-serial transport and shared cooldowns intact. For relay traffic, renew the connection
+Wayback through the authenticated host loopback tunnel. Keep TLS verification
+and shared cooldowns. For relay traffic, renew each connection
 after 32 successful responses so the relay can distribute connections across its
 eight IPv4 addresses. Host credentials and Azure resources are operator-managed.
 Run the sole import Job reconciler independently of publication under that same
@@ -972,7 +974,7 @@ unknown totals and stalled estimates must remain explicit. Show the active phase
 current URL, query date range and update age on Capture cards as well as workspaces.
 During archive listing, show catalog progress instead of a misleading 100% file
 count; do not estimate the site's finish time from an incomplete inventory.
-Use the uncapped capture worker snapshot for active card progress. Ezboard capture
+Use both capture slots' snapshots for active card progress. Ezboard capture
 prioritizes submitted and source-proven servers before speculative archive hosts,
 retaining every catalog, date tier, source and continuation on resume.
 Persist progress across
