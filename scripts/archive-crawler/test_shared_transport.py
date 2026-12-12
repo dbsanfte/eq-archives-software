@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from acquisition import Downloader
 from common import CrawlError, Store
-from test_downloader import FixtureServer
+from test_downloader import FixtureServer, Handler
 from wayback_transport import SharedWayback, current_transport
 
 
@@ -122,9 +122,9 @@ class SharedTransportTests(unittest.TestCase):
             self.assertTrue(entered.wait(5))
             candidate.start()
             limit = time.monotonic() + 5
-            while len(self.shared.waiters) < 2 and time.monotonic() < limit:
+            while not self.shared.waiters and time.monotonic() < limit:
                 time.sleep(.01)
-            self.assertEqual(len(self.shared.waiters), 2)
+            self.assertEqual(len(self.shared.waiters), 1)
             release.set()
             capture.join(5)
             candidate.join(5)
@@ -142,6 +142,81 @@ class SharedTransportTests(unittest.TestCase):
         self.assertLess(self.server.requests[-1][1] - self.server.requests[0][1], 1.5)
         self.assertIsNone(current_transport.get())
         self.assertTrue(self.shared.healthy())
+
+    def test_two_requests_can_arrive_before_either_finishes_and_a_third_waits(self):
+        self.shared = SharedWayback(self.stop, self.shared.origin, streams=2)
+        arrivals, errors = [], []
+        changed = threading.Condition()
+        release = threading.Event()
+
+        class GatedHandler(Handler):
+            def do_GET(self):
+                with changed:
+                    arrivals.append(self.path)
+                    changed.notify_all()
+                if release.wait(5):
+                    super().do_GET()
+
+        self.server.RequestHandlerClass = GatedHandler
+
+        def capture(name):
+            store = Store(self.root / name)
+            try:
+                with self.shared.bind():
+                    client = Downloader(store, self.args())
+                    client.call(self.job(name))
+                    client.close()
+                self.assertEqual(store.get('wayback_transport')['requests'], 1)
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                store.close()
+
+        threads = [threading.Thread(target=capture, args=(f'site{n}',)) for n in range(3)]
+        threads[0].start()
+        threads[1].start()
+        try:
+            with changed:
+                self.assertTrue(changed.wait_for(lambda: len(arrivals) == 2, timeout=5))
+            threads[2].start()
+            deadline = time.monotonic() + 2
+            while not self.shared.waiters and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertEqual(len(self.shared.waiters), 1)
+            self.assertEqual(len(arrivals), 2)
+        finally:
+            release.set()
+            for thread in threads:
+                if thread.ident is not None:
+                    thread.join(5)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(self.server.connections, 2)
+        self.assertEqual(len(arrivals), 3)
+
+    def test_rate_limit_on_one_stream_stops_a_request_on_the_other(self):
+        self.shared = SharedWayback(self.stop, self.shared.origin, streams=2)
+        self.server.statuses = [429, 200]
+        config = {'max_seconds': 1, 'max_requests': 4, 'max_response_bytes': 4096, 'max_total_bytes': 8192}
+        responses = []
+
+        def limited():
+            with self.shared.turn(time.monotonic() + 5):
+                responses.append(self.shared.request({**self.job('limited'), 'transport': config}))
+
+        # Reserve the other slot throughout so both requests use different Ruby clients.
+        with self.shared.turn(time.monotonic() + 5):
+            peer = threading.Thread(target=limited)
+            peer.start()
+            peer.join(4)
+            self.assertFalse(peer.is_alive())
+            after = self.shared.request({**self.job('other'), 'transport': config})
+        self.assertFalse(responses[0]['ok'])
+        self.assertEqual(responses[0]['transport']['requests'], 1)
+        self.assertFalse(after['ok'])
+        self.assertIn('wall-clock budget', after['error'])
+        self.assertEqual(after['transport']['requests'], 0)
+        self.assertEqual(len(self.server.requests), 1)
 
     def test_resumed_plan_uses_unlimited_bandwidth_and_retains_saved_limits_and_usage(self):
         self.server.body = b'x' * (2 * 1024**2)

@@ -225,7 +225,7 @@ function renderShell() {
 function renderList() {
   $('view-total').textContent=`${data.total} ${data.total===1 ? 'site' : 'sites'}`;
   if (route.candidate) return;
-  const signature=JSON.stringify([route.view,route.offset,route.query,route.minGrade,route.needsGrade,data.candidates,data.candidates.map(row=>Boolean(drafts.get(row.id)?.dirty)),hasOperation(),route.view==='capturing' ? [data.operations,data.workers?.capture] : null]);
+  const signature=JSON.stringify([route.view,route.offset,route.query,route.minGrade,route.needsGrade,data.candidates,data.candidates.map(row=>Boolean(drafts.get(row.id)?.dirty)),hasOperation(),route.view==='capturing' ? [data.operations,activeCaptures()] : null]);
   if (signature!==listSignature) {
     activeSwipe?.cancel();
     const items=data.candidates.map(row=>{
@@ -243,7 +243,7 @@ function renderList() {
       if (description) item.append(node('p',description));
       if (row.capture_state==='interrupted' && retryPending(row.capture_retry)) activityDeadline(item,row.capture_retry.retry_at,'Automatic retry');
       if (row.stage==='capturing') {
-        const op=[data.workers?.capture,...data.operations].find(op=>op?.kind==='capture' && op.payload.sites?.some(site=>site.id===row.id));
+        const op=[...activeCaptures(),...data.operations].find(op=>op?.kind==='capture' && op.payload.sites?.some(site=>site.id===row.id));
         item.append(captureMeter(op,true));
       }
       if (issue) item.append(node('p',issue.message,'candidate-issue-summary'));
@@ -775,7 +775,7 @@ function renderLive() {
     } else {const until=node('p',undefined,'grace-period');until.dataset.until=row.decision?.capture_after || '';box.append(until);}
     if (detail.capture_queue_error) box.append(node('p',detail.capture_queue_error));
     const blocker=detail.queue_blocker;
-    if (blocker && !row.capture_queue_error) box.append(node('p','Waiting for the current capture to finish.','meta'));
+    if (blocker && !row.capture_queue_error) box.append(node('p','Waiting for a capture slot.','meta'));
     box.append(node('p',`${resuming ? 'You can cancel this resume' : 'You can undo'} until capture starts. Candidate gathering and indexing run separately. The queue has no item-count limit.`,'meta'));host.append(box);updateCountdown();
   } else if (row.stage==='capturing') {
     const paused=op?.state==='interrupted',progress=op?.result?.progress,retrying=paused && retryPending(op.retry);
@@ -954,6 +954,9 @@ function measureDock() { document.documentElement.style.setProperty('--dock',`${
 function activeOperation(lane='candidates') {
   return data?.workers?.[lane] || data?.operations.find(op=>['queued','running'].includes(op.state) && (op.kind==='publish' ? 'indexing' : op.kind==='capture' ? 'capture' : 'candidates')===lane);
 }
+function activeCaptures() {
+  return data?.active_captures ?? [activeOperation('capture')].filter(Boolean);
+}
 function hasOperation(lane='candidates') { return Boolean(activeOperation(lane)); }
 function currentDiscovery() { const active=activeOperation();return active?.kind==='discover' ? active : data?.operations.find(op=>op.kind==='discover' && !op.payload.automatic && ['queued','running','interrupted'].includes(op.state)); }
 function operationLabel(op) { return op.kind==='discover' && op.payload.target ? 'Site check' : {publish:'Archive publication',capture:'Capture',discover:'Discovery',candidate_check:'Evidence & grading'}[op.kind] || 'Another task'; }
@@ -1097,10 +1100,10 @@ function renderPipelineActivity() {
   // geometry (and Back positions); default expansion only on list navigation.
   const laneChanged=activityView===null || activityView!==route.view && !route.candidate;activityView=route.view;
   if (laneChanged) $('pipeline-activity').open=false;
-  const discovery=activeOperation('candidates'),capture=activeOperation('capture'),publication=activeOperation('indexing');
+  const discovery=activeOperation('candidates'),captures=activeCaptures(),publication=activeOperation('indexing');
   const unavailable=Object.values(info.runtime || {}).some(healthy=>healthy===false);
   $('pipeline-overview').dataset.attention=String(unavailable);
-  $('pipeline-overview').textContent=`${unavailable ? 'Worker needs attention' : `${[discovery,capture,publication || info.indexing?.state==='indexing',info.maintenance?.phase==='running',info.reenrichment?.phase==='running'].filter(Boolean).length} workers active`} · ${data.stage_counts.queued || 0} sites queued${data.capture_attention?.retrying ? ` · ${data.capture_attention.retrying} retries scheduled` : ''}${info.publications?.waiting ? ` · ${info.publications.waiting} publications waiting` : ''}`;
+  $('pipeline-overview').textContent=`${unavailable ? 'Worker needs attention' : `${[discovery,...captures,publication || info.indexing?.state==='indexing',info.maintenance?.phase==='running',info.reenrichment?.phase==='running'].filter(Boolean).length} workers active`} · ${data.stage_counts.queued || 0} sites queued${data.capture_attention?.retrying ? ` · ${data.capture_attention.retrying} retries scheduled` : ''}${info.publications?.waiting ? ` · ${info.publications.waiting} publications waiting` : ''}`;
   for (const [lane,title] of [['candidates','Discovery'],['capture','Capture'],['indexing','Indexing']]) {
     let card=$(`activity-${lane}`);
     if (!card) {
@@ -1108,7 +1111,7 @@ function renderPipelineActivity() {
       card.append(node('summary'),node('div',undefined,'activity-body'));$('pipeline-workers').append(card);
     }
     if (laneChanged) card.open=selected===lane;
-    const signature=JSON.stringify([lane==='candidates' ? [discovery,info.discovery,auto] : lane==='capture' ? [capture,info.next_capture,info.next_retry,data.capture_attention,data.capture_queue_error] : [publication,info.indexing,info.publications,info.maintenance,auto?.resets_at],info.runtime,data.stage_counts]);
+    const signature=JSON.stringify([lane==='candidates' ? [discovery,info.discovery,auto] : lane==='capture' ? [captures,data.capture_slots,info.next_capture,info.next_retry,data.capture_attention,data.capture_queue_error] : [publication,info.indexing,info.publications,info.maintenance,auto?.resets_at],info.runtime,data.stage_counts]);
     if (card.dataset.signature===signature) continue;card.dataset.signature=signature;
     const body=node('div',undefined,'activity-body');let status='',tone='idle';
     if (lane==='candidates') {
@@ -1157,12 +1160,14 @@ function renderPipelineActivity() {
       if (!discovery && latest?.state==='interrupted') {body.append(node('p',`Last check paused: ${latest.error || 'Saved progress needs an explicit resume.'}`,'activity-warning'));activitySite(body,latest.site);}
     } else if (lane==='capture') {
       const waiting=data.stage_counts.queued || 0,next=info.next_capture,attention=data.capture_attention || {};
-      if (capture) {
-        status=capture.state==='queued' ? 'Starting capture' : capture.result?.progress?.phase==='checking_wayback' ? 'Checking archive listings' : 'Capture running';tone='running';
-        if (Number.isInteger(capture.result?.progress?.files)) status+=` · ${capture.result.progress.files.toLocaleString()} files saved`;
-        const site=capture.payload?.sites?.find(site=>site.url===capture.result?.progress?.site_url) || capture.payload?.sites?.[0];
-        activitySite(body,site);body.append(captureMeter(capture,true));
-        body.append(node('p',`${waiting} sites waiting. The next eligible site starts after this capture finishes or pauses.`, 'meta'));
+      if (captures.length) {
+        status=`${captures.length} of ${data.capture_slots ?? 1} capture slots in use`;tone='running';
+        for (const capture of captures) {
+          const entry=node('div',undefined,'activity-capture');
+          const site=capture.payload?.sites?.find(site=>site.url===capture.result?.progress?.site_url) || capture.payload?.sites?.[0];
+          activitySite(entry,site);entry.append(captureMeter(capture,true));body.append(entry);
+        }
+        body.append(node('p',`${waiting} sites waiting`, 'meta'));
         if (next) {body.append(node('p','Next in capture order','meta'));activitySite(body,next);}
       } else if (data.capture_queue_error) {status='Queue needs attention';tone='attention';body.append(node('p',data.capture_queue_error,'activity-warning'));}
       else if (next) {status='Waiting to start next site';tone='waiting';activitySite(body,next);activityDeadline(body,next.ready,'Next capture eligible');}
@@ -1226,9 +1231,11 @@ function renderPipelineActivity() {
       body.prepend(node('p','Saved progress is retained. The service needs to recover before this work can continue.','activity-warning'));
     }
     const summary=card.querySelector('summary');summary.replaceChildren(node('strong',title),node('span',status,'activity-state'));card.dataset.tone=tone;
-    const focusedSite=card.querySelector('.activity-site')===document.activeElement;
+    const focused=document.activeElement;
+    const focusedSite=card.contains(focused) && focused.matches('.activity-site') ? focused.getAttribute('href') : null;
     card.querySelector('.activity-body').replaceWith(body);
-    if (focusedSite) body.querySelector('.activity-site')?.focus({preventScroll:true});
+    if (focusedSite) Array.from(body.querySelectorAll('.activity-site'))
+      .find(link=>link.getAttribute('href')===focusedSite)?.focus({preventScroll:true});
   }
   const recent=info.recent || [],signature=JSON.stringify(recent),list=$('pipeline-events');
   if (list.dataset.signature!==signature) {

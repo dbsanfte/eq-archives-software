@@ -1,4 +1,4 @@
-"""Fair, process-local sharing of the portal's single Wayback connection.
+"""Fair sharing of a bounded pool of persistent Wayback connections.
 
 Worker contexts opt in; standalone operator commands retain their own client.
 Each turn is one bounded downloader command, never an entire site or campaign.
@@ -7,8 +7,10 @@ from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -22,12 +24,15 @@ class TransportUnavailable(CrawlError):
 
 
 class SharedWayback:
-    def __init__(self, stop, origin=None):
+    def __init__(self, stop, origin=None, *, streams=1):
         self.stop = stop
         self.origin = origin  # Only the Ruby client's loopback fixture is allowed.
         self.condition = threading.Condition()
         self.waiters = deque()
-        self.process = None
+        self.processes = [None] * streams
+        self.available = deque(range(streams))
+        self.local = threading.local()
+        self.cooldown = None
         self.failed = False
 
     @contextmanager
@@ -41,6 +46,7 @@ class SharedWayback:
     @contextmanager
     def turn(self, deadline):
         ticket = object()
+        slot = None
         with self.condition:
             self.waiters.append(ticket)
         try:
@@ -50,13 +56,21 @@ class SharedWayback:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise CrawlError('Wayback wall-clock budget reached while waiting for transport')
-                    if self.waiters[0] is ticket:
+                    if self.available and self.waiters[0] is ticket:
+                        slot = self.available.popleft()
+                        self.waiters.popleft()
+                        self.condition.notify_all()
                         break
                     self.condition.wait(min(remaining, 1))
+            self.local.slot = slot
             yield
         finally:
             with self.condition:
-                self.waiters.remove(ticket)
+                if slot is None:
+                    self.waiters.remove(ticket)
+                else:
+                    del self.local.slot
+                    self.available.appendleft(slot)
                 self.condition.notify_all()
 
     def request(self, job):
@@ -66,21 +80,31 @@ class SharedWayback:
         # Their saved cumulative budgets and source approvals remain unchanged.
         job = {**job, 'transport': {**job['transport'], 'delay': 0, 'bytes_per_second': 0}}
         try:
-            if self.process is None:
-                self.process = subprocess.Popen(['ruby', str(Path(__file__).with_name('downloader.rb'))],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            slot = self.local.slot
+            process = self.processes[slot]
+            if process is None:
+                with self.condition:
+                    if len(self.processes) > 1 and self.cooldown is None:
+                        self.cooldown = tempfile.NamedTemporaryFile(prefix='eqarchives-wayback-cooldown-')
+                        self.cooldown.write(b'0')
+                        self.cooldown.flush()
+                    env = {**os.environ, 'EQARCHIVES_WAYBACK_COOLDOWN_FILE': self.cooldown.name} if self.cooldown else None
+                process = subprocess.Popen(['ruby', str(Path(__file__).with_name('downloader.rb'))],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
+                self.processes[slot] = process
             if self.origin:
                 job = {**job, 'transport': {**job['transport'], 'origin': self.origin}}
-            self.process.stdin.write(json.dumps(job) + '\n')
-            self.process.stdin.flush()
-            response = json.loads(self.process.stdout.readline())
+            process.stdin.write(json.dumps(job) + '\n')
+            process.stdin.flush()
+            response = json.loads(process.stdout.readline())
             if not isinstance(response, dict) or type(response.get('ok')) is not bool or not isinstance(response.get('transport'), dict):
                 raise ValueError('Invalid transport response')
             return response
         except (OSError, ValueError):
-            # Never open a second connection after an uncertain/lost response.
-            # Both workers pause; their saved budgets survive process recovery.
+            # Stop new turns if one child's usage is uncertain. In-flight work
+            # can still report receipts before the lease holder shuts down.
             self.failed = True
+            self.wake()
             raise TransportUnavailable('Shared Wayback transport stopped; upstream output omitted') from None
 
     def require_available(self):
@@ -90,7 +114,7 @@ class SharedWayback:
             raise TransportUnavailable('Shared Wayback transport stopped; resume explicitly after worker recovery')
 
     def healthy(self):
-        return not self.failed and (self.process is None or self.process.poll() is None)
+        return not self.failed and all(process is None or process.poll() is None for process in self.processes)
 
     def wake(self):
         with self.condition:
@@ -98,15 +122,20 @@ class SharedWayback:
 
     def close(self):
         # The process lease holder calls this only after every worker stopped.
-        if self.process is not None:
+        for slot, process in enumerate(self.processes):
+            if process is None:
+                continue
             try:
-                self.process.stdin.close()
+                process.stdin.close()
             except OSError:
                 pass
             try:
-                self.process.wait(timeout=5)
+                process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                self.process.terminate()
-                self.process.wait(timeout=5)
-            self.process.stdout.close()
-            self.process = None
+                process.terminate()
+                process.wait(timeout=5)
+            process.stdout.close()
+            self.processes[slot] = None
+        if self.cooldown is not None:
+            self.cooldown.close()
+            self.cooldown = None

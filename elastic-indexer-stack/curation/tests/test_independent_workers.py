@@ -26,10 +26,12 @@ def test_publication_does_not_block_either_acquisition_worker(candidate, kind, p
         store.db.commit()
         acquisition = enqueue(store, kind, {'saved': 'capture bounds'})
         assert acquisition != publication
+        if kind == 'capture':
+            assert enqueue(store, kind, {}) != acquisition
         with pytest.raises(CrawlError):
             enqueue(store, kind, {})
     with connect(root) as store:
-        assert store.db.execute('SELECT COUNT(*) FROM operations').fetchone()[0] == 2
+        assert store.db.execute('SELECT COUNT(*) FROM operations').fetchone()[0] == (3 if kind == 'capture' else 2)
 
 
 @pytest.mark.parametrize('resumed,busy', [(a,b) for a in ('capture','discover','candidate_check','publish')
@@ -371,6 +373,8 @@ def test_restart_retains_all_queues_and_health_requires_all_workers(candidate, m
         worker.preparers = tuple(SimpleNamespace(is_alive=lambda: True, ident=1, join=lambda timeout: None)
                                  for _ in worker.preparers)
         worker.index_thread = SimpleNamespace(is_alive=lambda: True, ident=1, join=lambda timeout: None)
+        worker.additional_captures = tuple(SimpleNamespace(is_alive=lambda: True, ident=1, join=lambda timeout: None)
+                                           for _ in worker.additional_captures)
         for lane in Lane:
             worker.threads[lane] = SimpleNamespace(is_alive=lambda: True, ident=1, join=lambda timeout: None)
         assert call(app, 'GET', '/healthz').status_code == 200
@@ -381,6 +385,10 @@ def test_restart_retains_all_queues_and_health_requires_all_workers(candidate, m
         worker.index_thread.is_alive = lambda: False
         assert call(app, 'GET', '/healthz').status_code == 503
         worker.index_thread.is_alive = lambda: True
+        for thread in worker.additional_captures:
+            thread.is_alive = lambda: False
+            assert call(app, 'GET', '/healthz').status_code == 503
+            thread.is_alive = lambda: True
         for preparer in worker.preparers:
             preparer.is_alive = lambda: False
             assert call(app, 'GET', '/healthz').status_code == 503
@@ -396,6 +404,8 @@ def test_restart_retains_all_queues_and_health_requires_all_workers(candidate, m
         for lane in Lane:
             worker.threads[lane].is_alive = lambda: False
         worker.index_thread.is_alive = lambda: False
+        for thread in worker.additional_captures:
+            thread.is_alive = lambda: False
         for preparer in worker.preparers:
             preparer.is_alive = lambda: False
         worker.close()

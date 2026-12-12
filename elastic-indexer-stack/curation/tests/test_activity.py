@@ -80,6 +80,7 @@ def test_empty_activity_and_per_worker_health(tmp_path):
     class Worker:
         stop = type('Stop', (), {'is_set': lambda _: False})()
         transport = type('Transport', (), {'healthy': lambda _: False})()
+        additional_captures = ()
         from state import Lane
         threads = {Lane.CANDIDATES: type('Thread', (), {'is_alive': lambda _: True})(),
                    Lane.CAPTURE: type('Thread', (), {'is_alive': lambda _: False})(),

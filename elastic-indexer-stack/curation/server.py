@@ -16,7 +16,7 @@ from starlette.routing import Route
 from common import CrawlError, capture_scope, digest, now, site_identity
 from review import apply_decisions, checked_sources, queue, record
 from captures import LIMITS, TEXT_LIMIT, check_manifest, document, readable, verified_path
-from state import Lane, active_operation, connect, enqueue, operation_lane, unpack, valid_id, database_busy
+from state import CAPTURE_STREAMS, Lane, active_operation, active_operations, connect, enqueue, operation_lane, unpack, valid_id, database_busy
 from worker import Worker
 from coverage_check import refresh, require_new
 from capture_flow import Action, UNDO_SECONDS, transition
@@ -186,7 +186,10 @@ def create_app(root=None, origin=None, start_worker=True):
                 if search:
                     rows = [row for row in rows if search_matches(row, search)]
             operations = [unpack(row) for row in store.db.execute("SELECT * FROM operations ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'interrupted' THEN 2 ELSE 3 END,created DESC LIMIT 20")]
-            workers = {lane.value: unpack(active) if (active := active_operation(store, lane)) else None for lane in Lane}
+            captures = [unpack(row) for row in active_operations(store, Lane.CAPTURE, CAPTURE_STREAMS)]
+            workers = {lane.value: unpack(active) if (active := active_operation(store, lane)) else None
+                       for lane in (Lane.CANDIDATES, Lane.INDEXING)}
+            workers['capture'] = captures[0] if captures else None
             fields = 'id,state,manifest_sha256,publication,job,error,created,updated' if compact else '*'
             batch_table='batches INDEXED BY batch_metadata' if compact else 'batches'
             batches = [unpack(row) for row in store.db.execute(f"SELECT {fields} FROM {batch_table} WHERE state!='capture_group' ORDER BY created DESC LIMIT 100")]
@@ -204,7 +207,8 @@ def create_app(root=None, origin=None, start_worker=True):
             return JSONResponse({**summary,'candidates':page_rows,
                                  "luna_spend": spending.snapshot(),
                                  "automation": automation.status(root, daily_budget),
-                                 "operations": operations, "workers": workers, "batches": batches, "limits": LIMITS, "undo_seconds": UNDO_SECONDS,
+                                 "operations": operations, "workers": workers, "active_captures": captures,
+                                 "capture_slots": CAPTURE_STREAMS, "batches": batches, "limits": LIMITS, "undo_seconds": UNDO_SECONDS,
                                  "activity": activity.snapshot(store, getattr(app.state, 'worker', None),at),
                                  "awaiting_site_review": store.db.execute("SELECT COUNT(*) FROM batches WHERE state='awaiting_review'").fetchone()[0],
                                  "capture_queue_error": store.get('capture_queue_error'),
@@ -225,7 +229,8 @@ def create_app(root=None, origin=None, start_worker=True):
                 (SELECT 1 FROM json_each(operations.payload,'$.sites') WHERE json_extract(value,'$.id')=?)
                 ORDER BY created DESC,rowid DESC LIMIT 1""", (candidate['id'],)).fetchone()
             ids = queue_order(store)
-            blocker = active_operation(store)
+            captures = active_operations(store, Lane.CAPTURE, CAPTURE_STREAMS)
+            blocker = captures[0] if len(captures) == CAPTURE_STREAMS else None
             return JSONResponse({'candidate': candidate, 'review': review,
                 'capture_operation': {**unpack(operation), 'retry': capture_recovery.detail(store, operation['id'])} if operation else None,
                 'queue_position': ids.index(candidate['id']) + 1 if candidate['id'] in ids else None,

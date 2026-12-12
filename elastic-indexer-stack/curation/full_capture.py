@@ -19,6 +19,7 @@ from capture_progress import initialize_inventory_counts
 from common import CAPTURE_WINDOW, CrawlError, Store, capture_exclusion, digest, in_capture_window, now, original_url, save, within_capture_scope
 from indexer.capture_enrichment import policy_for_sites
 from source_assets import PARKING_DEPENDENCY, asset_references
+from state import CAPTURE_STREAMS
 
 POLICY = 'complete-files-v1'
 # Cumulative transport safeguards, deliberately large enough for thousands of
@@ -375,16 +376,19 @@ def capture(root, batch_id, sites, downloader_factory, progress=None, base_manif
                 reported_phase, reported_at = phase, instant
         def acquire(job):
             nonlocal downloader
-            if shutil.disk_usage(directory).free <= DISK_RESERVE:
+            # Two streams can write at once. Bound each against its share of
+            # current free space above the common reserve.
+            headroom = (shutil.disk_usage(directory).free - DISK_RESERVE) // CAPTURE_STREAMS
+            if headroom <= 0:
                 raise CrawlError('Staging disk is nearly full; free space and resume. Completed files are retained.')
             if downloader is None:
                 limits = config['limits']
                 args = SimpleNamespace(delay=0, bytes_per_second=0, max_requests=limits['requests'],
                     max_bytes=limits['bytes'], max_seconds=limits['seconds'],
-                    max_page_bytes=min(limits['bytes'], shutil.disk_usage(directory).free - DISK_RESERVE))
+                    max_page_bytes=limits['bytes'])
                 downloader = downloader_factory(store, args)
             if job['op'] == 'capture_file':
-                job = {**job, 'max_file_bytes': shutil.disk_usage(directory).free - DISK_RESERVE}
+                job = {**job, 'max_file_bytes': headroom}
             return downloader.call(job)
         def discover_assets():
             while scan_queue:

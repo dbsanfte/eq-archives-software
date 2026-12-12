@@ -27,7 +27,7 @@ from capture_progress import CaptureProgress
 from jobs import Kubernetes, blockers, finished, import_attempt, import_job, import_name, reindex_blockers
 from publisher import cleanup_preparations, prepare, publish
 from publication_queue import SMALL_SLOTS, claim as claim_publication, current as current_publication
-from state import Lane, OPERATION_KINDS, active_operation, connect, database_busy, unpack, worker_lease
+from state import CAPTURE_STREAMS, Lane, OPERATION_KINDS, active_operation, capture_slots_full, connect, database_busy, unpack, worker_lease
 from coverage_check import refresh
 from site_reviews import materialize, migrate
 from import_status import read_error, read_status, read_budget_pause
@@ -127,7 +127,7 @@ class Worker:
         self.stop = threading.Event()
         self.lease = worker_lease(self.root)
         cleanup_preparations(self.root)
-        self.transport = SharedWayback(self.stop)
+        self.transport = SharedWayback(self.stop, streams=CAPTURE_STREAMS)
         self.daily_budget = automation.budget(self.root)
         from ezboard_portal import consolidate
         consolidate(self.root)
@@ -147,11 +147,14 @@ class Worker:
                     grant['capture_after'] = (datetime.fromisoformat(now()) + timedelta(seconds=UNDO_SECONDS)).isoformat()
                     store.db.execute('UPDATE candidates SET decision=? WHERE id=?', (json.dumps(grant), row['id']))
             store.db.commit()
-        # One process lease owns all workers and the shared Wayback connection.
+        # One process lease owns all workers and the shared Wayback pool.
         # Existing operation kinds select
         # their queue, without migrating payloads, checkpoints or approvals.
         self.threads = {lane: threading.Thread(target=self.run, args=(lane,),
                         name=f"curation-{lane.value}", daemon=True) for lane in Lane}
+        self.additional_captures = tuple(threading.Thread(target=self.run, args=(Lane.CAPTURE,),
+                                         name=f'curation-capture-{slot + 1}', daemon=True)
+                                         for slot in range(1, CAPTURE_STREAMS))
         self.index_wake = threading.Event()
         self.publication_wake = threading.Event()
         self.index_thread = threading.Thread(target=self.run_index_jobs, name='curation-index-jobs', daemon=True)
@@ -162,12 +165,12 @@ class Worker:
                                for small, size in ((True, 'small'), (False, 'large')))
 
     def start(self):
-        for thread in (*self.threads.values(), self.index_thread, self.rank_thread, *self.preparers):
+        for thread in (*self.threads.values(), *self.additional_captures, self.index_thread, self.rank_thread, *self.preparers):
             thread.start()
 
     def healthy(self):
         return not self.stop.is_set() and self.transport.healthy() and all(
-            thread.is_alive() for thread in (*self.threads.values(), self.index_thread, *self.preparers))
+            thread.is_alive() for thread in (*self.threads.values(), *self.additional_captures, self.index_thread, *self.preparers))
 
     def close(self):
         self.stop.set()
@@ -175,7 +178,7 @@ class Worker:
         self.index_wake.set()
         self.publication_wake.set()
         deadline = time.monotonic() + 100
-        threads = (*self.threads.values(), self.index_thread, self.rank_thread, *self.preparers)
+        threads = (*self.threads.values(), *self.additional_captures, self.index_thread, self.rank_thread, *self.preparers)
         for thread in threads:
             if thread.ident is not None:
                 thread.join(timeout=max(0, deadline - time.monotonic()))
@@ -392,6 +395,8 @@ class Worker:
         from capture_recovery import schedule
         schedule(self.root)
         with connect(self.root) as store:
+            if capture_slots_full(store):
+                return
             if not has_ready_entry(store, now()):
                 if store.get('capture_queue_error'):
                     store.set('capture_queue_error', None)
@@ -399,7 +404,7 @@ class Worker:
         refresh(self.root)
         with connect(self.root) as store:
             store.db.execute('BEGIN IMMEDIATE')
-            if active_operation(store):
+            if capture_slots_full(store):
                 store.db.rollback()
                 return
             entry = next_entry(store, now())
@@ -434,7 +439,8 @@ class Worker:
         kinds = OPERATION_KINDS[Lane(lane)]
         with connect(self.root) as store:
             store.db.execute("BEGIN IMMEDIATE")
-            if active_operation(store, lane, states=('running',)):
+            if (capture_slots_full(store, states=('running',)) if lane == Lane.CAPTURE
+                    else active_operation(store, lane, states=('running',))):
                 store.db.rollback()
                 return
             row = store.db.execute(f"SELECT * FROM operations WHERE state='queued' AND kind IN ({','.join('?' for _ in kinds)}) ORDER BY created,rowid LIMIT 1", kinds).fetchone()

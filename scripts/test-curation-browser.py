@@ -781,7 +781,7 @@ async def capture_resume_queue_flow(browser,base,width):
             view=parse_qs(urlsplit(route.request.url).query).get('filter',['candidates'])[0]
             rows=[row] if view==row['stage'] else []
             body={**snapshot,'candidates':rows,'total':len(rows),'operations':[], 'automation':automatic,
-                'workers':{'candidates':None,'capture':other,'indexing':None},
+                'workers':{'candidates':None,'capture':other,'indexing':None},'active_captures':[other],
                 'stage_counts':{name:int(name==row['stage']) for name in ('candidates','queued','capturing','indexing','saved','history')}}
         elif path=='/api/candidate':
             body={'candidate':row,'capture_operation':op,'review':None,'queue_position':3,'queue_blocker':other}
@@ -796,7 +796,7 @@ async def capture_resume_queue_flow(browser,base,width):
     assert 'view=queued' in page.url
     await expect(page.locator('#stage-live')).to_contain_text('Resume queued')
     await expect(page.locator('#stage-live')).to_contain_text('12 files already saved')
-    await expect(page.locator('#stage-live')).to_contain_text('Waiting for the current capture')
+    await expect(page.locator('#stage-live')).to_contain_text('Waiting for a capture slot')
     await page.reload();await settled(page)
     await expect(page.get_by_role('button',name='Cancel queued resume',exact=True)).to_be_enabled()
     await safe_layout(page,width)
@@ -843,7 +843,7 @@ async def board_capture_activity_flow(browser,base,width):
             body={'candidate':row,'review':None,'capture_operation':op,'queue_blocker':None}
         elif urlsplit(route.request.url).path=='/api/queue':
             body={**snapshot,'candidates':[row],'total':1,'operations':[],
-                  'workers':{'capture':op,'candidates':None,'indexing':None},
+                  'workers':{'capture':op,'candidates':None,'indexing':None},'active_captures':[op],
                   'stage_counts':{name:int(name=='capturing') for name in ('candidates','queued','capturing','indexing','saved','history')}}
         else: await route.continue_();return
         await route.fulfill(status=200,json=body)
@@ -2306,12 +2306,18 @@ async def pipeline_activity_flow(browser,base,width):
           'indexing':{'state':'published_waiting_index','job':{'waiting_for':['eqarchives-captures-'+32*'a']},'error':None,'site':None},
           'recent':[{'id':'a'*32,'label':'Automatically queued for capture','state':'automatic_promoted','at':stamp,'site':{'id':site['id'],'url':site['url']}}]}
     workers={'candidates':discovery,'capture':capture,'indexing':None}
+    second_site={**site,'id':'b'*24,'url':'http://second-guild.example/'}
+    second_capture={'id':'b'*32,'kind':'capture','state':'running','updated':stamp,'payload':{'sites':[second_site]},
+                    'result':{'progress':{'phase':'downloading','files':34,
+                                         'completion':{'total':70,'completed':34,'remaining':36,'updated_at':stamp}}}}
+    active_captures=[capture,second_capture]
     async def fixture(route):
         if route.request.method!='GET':posts.append(route.request.url);await route.abort();return
         if urlsplit(route.request.url).path=='/api/queue':
             if offline:await route.fulfill(status=503,json={'error':'Fixture temporarily unavailable'});return
             await route.fulfill(json={**snapshot,'candidates':[],'total':0,'operations':[],'workers':workers,'activity':info,'automation':auto,
-                                     'stage_counts':{'candidates':0,'queued':16,'capturing':1,'indexing':5,'saved':2,'history':9}})
+                                     'active_captures':active_captures,'capture_slots':2,
+                                     'stage_counts':{'candidates':0,'queued':16,'capturing':len(active_captures),'indexing':5,'saved':2,'history':9}})
         elif urlsplit(route.request.url).path=='/api/candidate':
             await route.fulfill(json={'candidate':site,'capture_operation':capture,'review':None})
         else:await route.continue_()
@@ -2362,8 +2368,10 @@ async def pipeline_activity_flow(browser,base,width):
     await page.evaluate('refresh()');assert await page.locator('#pipeline-recent').get_attribute('open') is not None
     await stage(page,'queued')
     await page.locator('#pipeline-activity > summary').click()
-    await expect(page.locator('#activity-capture > summary')).to_contain_text('Checking archive listings')
+    await expect(page.locator('#activity-capture > summary')).to_contain_text('2 of 2 capture slots in use')
     await expect(page.locator('#activity-capture')).to_contain_text('451 of 660 archive listings checked · 209 left')
+    await expect(page.locator('#activity-capture')).to_contain_text('http://second-guild.example/')
+    await expect(page.locator('#activity-capture')).to_contain_text('34 files saved')
     await expect(page.locator('#activity-capture')).to_contain_text('16 sites waiting')
     info['next_capture']={'id':'e'*24,'url':'http://earlier-guild.example/','ready':stamp}
     await page.evaluate('refresh()');await settled(page)
@@ -2406,15 +2414,16 @@ async def pipeline_activity_flow(browser,base,width):
     await expect(page.locator('#activity-indexing')).to_contain_text('Publisher Git lock is busy')
     await expect(page.locator('#activity-indexing')).to_contain_text('Last completed import:')
     await safe_layout(page,width)
-    await page.locator('#activity-capture .activity-site').focus()
+    second_link=page.locator('#activity-capture').get_by_role('link',name=second_site['url'],exact=True)
+    await second_link.focus()
     capture['result']['progress']['files']=3
     await page.evaluate('refresh()')
-    await expect(page.locator('#activity-capture .activity-site')).to_be_focused()
+    await expect(second_link).to_be_focused()
     for theme in ('dark','light'):
         await page.emulate_media(color_scheme=theme)
         await safe_layout(page,width)
         await page.locator('#pipeline-activity').screenshot(path=f'/tmp/curation-pipeline-{width}-{theme}.png')
-    await page.locator('#activity-capture .activity-site').click();await settled(page)
+    await page.locator('#activity-capture').get_by_role('link',name=site['url'],exact=True).click();await settled(page)
     await expect(page.locator('#site-workspace')).to_be_visible()
     await expect(page.locator('#pipeline-activity')).to_be_visible()
     await page.locator('#activity-capture > summary').click()
@@ -2430,7 +2439,7 @@ async def pipeline_activity_flow(browser,base,width):
     await expect(page.locator('#discover')).to_be_disabled()
     info['runtime']['wayback']=False;await page.evaluate('refresh()')
     await expect(page.locator('#activity-candidates > summary')).to_contain_text('Wayback connection unavailable')
-    workers['capture']=None;info['runtime'].update(capture=True,wayback=True)
+    workers['capture']=None;active_captures.clear();info['runtime'].update(capture=True,wayback=True)
     info['next_capture']={'id':site['id'],'url':site['url'],'ready':auto['resets_at']}
     await stage(page,'queued');await page.evaluate('refresh()')
     await expect(page.locator('#activity-capture')).to_contain_text('Next capture eligible in')

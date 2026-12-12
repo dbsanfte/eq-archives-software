@@ -275,11 +275,14 @@ def test_regeneration_queue_exceeds_ten_and_passes_paused_capture(tmp_path):
         make_due(root)
         worker.capture_queue()
         assert call(app, 'GET', '/api/queue?filter=queued').json()['total'] == 11
+        worker.capture_queue()
+        listing = call(app, 'GET', '/api/queue?filter=queued').json()
+        assert listing['total'] == 10 and len(listing['active_captures']) == 2
         with connect(root) as store:
             assert store.db.execute('SELECT state FROM operations WHERE id=?', ('f' * 32,)).fetchone()[0] == 'interrupted'
         worker.capture_queue()
-        assert call(app, 'GET', '/api/queue?filter=queued').json()['total'] == 11
-        assert call(app, 'GET', '/api/queue?filter=capturing').json()['total'] == 1
+        assert call(app, 'GET', '/api/queue?filter=queued').json()['total'] == 10
+        assert call(app, 'GET', '/api/queue?filter=capturing').json()['total'] == 2
     finally:
         worker.lease.close()
 

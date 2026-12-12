@@ -72,6 +72,7 @@ def snapshot(store, worker=None, at=None):
     runtime = None
     if worker:
         runtime = {lane.value: thread.is_alive() and not worker.stop.is_set() for lane, thread in worker.threads.items()}
+        runtime['capture'] = runtime['capture'] and all(thread.is_alive() for thread in worker.additional_captures)
         runtime['wayback'] = worker.transport.healthy() and not worker.stop.is_set()
     from publication_recovery import summary
     return {'publications':summary(store),'discovery': discovery, 'next_capture': dict(next_capture) if next_capture else None,

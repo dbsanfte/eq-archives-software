@@ -33,10 +33,10 @@ class PersistentWayback
     limits(config)
     @last = nil
     @cooldown = nil
+    @cooldown_file = ENV['EQARCHIVES_WAYBACK_COOLDOWN_FILE']
   end
 
-  # Switch per-command budgets without resetting the connection or shared
-  # throttle/backoff. The Python turn queue is serial across all portal workers.
+  # Switch per-command budgets without resetting this connection or backoff.
   def limits(config)
     # Upstream PR #280 keeps Net::HTTP open and uses no fixed sleeps.
     @delay = Float(config.fetch('delay', 0))
@@ -86,6 +86,27 @@ class PersistentWayback
     sleep(seconds) if seconds > 0
   end
 
+  def cooldown(until_at = nil)
+    return @cooldown = until_at || @cooldown unless @cooldown_file
+
+    # Hold the lock only for the deadline update/read. Requests already in
+    # flight can finish, and subsequent attempts on either stream wait.
+    File.open(@cooldown_file, 'r+') do |file|
+      file.flock(until_at ? File::LOCK_EX : File::LOCK_SH)
+      stored = Float(file.read)
+      if until_at && until_at > stored
+        file.rewind
+        file.write(until_at.to_s)
+        file.truncate(file.pos)
+        file.flush
+        stored = until_at
+      end
+      stored
+    end
+  rescue SystemCallError, IOError, ArgumentError
+    raise CaptureFailure, 'Wayback shared cooldown state unavailable'
+  end
+
   def get(path, redirects = 0, destination: nil, max_bytes: nil)
     raise CaptureFailure, 'Too many replay redirects' if redirects > 4
     response_limit = destination ? @body_limit : [@body_limit, 1048576].min
@@ -93,8 +114,10 @@ class PersistentWayback
     attempts = 0
     loop do
       raise CaptureFailure, 'Wayback request budget reached' if @requests >= @maximum
-      pause([@cooldown - clock, 0].max) if @cooldown
       pause(@last ? [@delay - (clock - @last), 0].max : 0)
+      while (due = cooldown) && (remaining = due - clock) > 0
+        pause(remaining)
+      end
       @last = clock
       @requests += 1
       attempts += 1
@@ -161,7 +184,7 @@ class PersistentWayback
         # Keep the established connection; back off every request, including CDX.
         retry_after = response['retry-after'].to_s
         wait = retry_after.match?(/^\d+$/) ? [[retry_after.to_i, 5].max, 45].min : 5 * (2 ** (attempts - 1))
-        @cooldown = clock + wait
+        cooldown(clock + wait)
         raise CaptureFailure, "Wayback HTTP #{status} after bounded retries" if attempts >= 3
         pause(wait)
         next

@@ -26,6 +26,7 @@ OPERATION_KINDS = {
     Lane.CAPTURE: ('capture',),
     Lane.INDEXING: ('publish',),
 }
+CAPTURE_STREAMS = 2
 
 
 def database_busy(error):
@@ -57,7 +58,7 @@ def operation_lane(kind):
     raise CrawlError('Unknown operation kind')
 
 
-def active_operation(store, lane=Lane.CAPTURE, *, paused_capture=False, states=('queued', 'running')):
+def active_operations(store, lane, limit, *, paused_capture=False, states=('queued', 'running')):
     """Read uncapped worker state; callers hold a transaction before claiming."""
     kinds = OPERATION_KINDS[Lane(lane)]
     return store.db.execute(f"""SELECT * FROM operations
@@ -68,7 +69,16 @@ def active_operation(store, lane=Lane.CAPTURE, *, paused_capture=False, states=(
                  CASE WHEN kind='publish' THEN CASE json_extract(result,'$.progress.phase')
                      WHEN 'pushing' THEN 0 WHEN 'merging_trees' THEN 1 WHEN 'checking_head' THEN 1
                      WHEN 'ready' THEN 2 ELSE 3 END END,
-                 created,rowid LIMIT 1""", (*kinds, *states, paused_capture)).fetchone()
+                 created,rowid LIMIT ?""", (*kinds, *states, paused_capture, limit)).fetchall()
+
+
+def active_operation(store, lane=Lane.CAPTURE, *, paused_capture=False, states=('queued', 'running')):
+    return next(iter(active_operations(store, lane, 1, paused_capture=paused_capture, states=states)), None)
+
+
+def capture_slots_full(store, states=('queued', 'running')):
+    return store.db.execute(f"SELECT 1 FROM operations WHERE kind='capture' AND state IN ({','.join('?' for _ in states)}) "
+                            "LIMIT 1 OFFSET ?", (*states, CAPTURE_STREAMS - 1)).fetchone() is not None
 
 
 def identifier():
@@ -144,9 +154,10 @@ def enqueue(store, kind, payload, commit=True):
     lane = operation_lane(kind)
     if commit:
         store.db.execute("BEGIN IMMEDIATE")
-    if lane != Lane.INDEXING and active_operation(store, lane):
-        raise CrawlError('Candidate discovery or evidence grading is already queued or running; wait for it to finish'
-                         if lane == Lane.CANDIDATES else 'Capture is already queued or running; wait for it to finish')
+    if lane == Lane.CANDIDATES and active_operation(store, lane):
+        raise CrawlError('Candidate discovery or evidence grading is already queued or running; wait for it to finish')
+    if lane == Lane.CAPTURE and capture_slots_full(store):
+        raise CrawlError('Both capture slots are already queued or running')
     operation = identifier()
     store.db.execute("INSERT INTO operations VALUES (?,?,?, ?,NULL,NULL,?,?)",
                      (operation, kind, "queued", json.dumps(payload), now(), now()))
