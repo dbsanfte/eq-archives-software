@@ -1231,9 +1231,11 @@ function renderPipelineActivity() {
       body.prepend(node('p','Saved progress is retained. The service needs to recover before this work can continue.','activity-warning'));
     }
     const summary=card.querySelector('summary');summary.replaceChildren(node('strong',title),node('span',status,'activity-state'));card.dataset.tone=tone;
-    const focusedSite=card.querySelector('.activity-site')===document.activeElement;
+    const focused=document.activeElement;
+    const focusedSite=card.contains(focused) && focused.matches('.activity-site') ? focused.getAttribute('href') : null;
     card.querySelector('.activity-body').replaceWith(body);
-    if (focusedSite) body.querySelector('.activity-site')?.focus({preventScroll:true});
+    if (focusedSite) Array.from(body.querySelectorAll('.activity-site'))
+      .find(link=>link.getAttribute('href')===focusedSite)?.focus({preventScroll:true});
   }
   const recent=info.recent || [],signature=JSON.stringify(recent),list=$('pipeline-events');
   if (list.dataset.signature!==signature) {
